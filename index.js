@@ -64,7 +64,36 @@ import { MongoClient, ObjectId } from "mongodb";
 
 const app = express();
 
-app.use(cors());
+
+
+// app.use(cors());
+
+// app.use(cors({ origin: "*" }));
+
+// CORS CONFIGURATION
+const allowedOrigins = [
+  "http://localhost:3000",
+];
+
+app.use(
+  cors({
+    origin: function (origin, callback) {
+      // Allow requests without an Origin header (e.g. server-to-server)
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+
+      return callback(
+        new Error(`CORS blocked this origin: ${origin}`)
+      );
+    },
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  })
+);
+
+
 app.use(express.json());
 
 const client = new MongoClient(process.env.DB_URL);
@@ -74,6 +103,82 @@ const userCollection = db.collection("user");
 const equipmentCollection = db.collection("equipment");
 const rentalsCollection = db.collection("rentals");
 const profileCollection = db.collection("profile");
+
+
+// ==========================================
+// VALIDATE OWNER ID
+// ==========================================
+
+function isValidOwnerId(ownerId) {
+  return (
+    typeof ownerId === "string" &&
+    ownerId.trim().length > 0 &&
+    ObjectId.isValid(ownerId)
+  );
+}
+
+// ==========================================
+// CLEAN STRING
+// ==========================================
+
+function cleanString(value, maxLength = 500) {
+  if (typeof value !== "string") return "";
+
+  return value.trim().slice(0, maxLength);
+}
+
+
+// ==========================================
+// VALIDATE HTTP URL
+// ==========================================
+
+function isValidHttpUrl(value) {
+  if (!value) return true;
+
+  try {
+    const url = new URL(value);
+
+    return (
+      url.protocol === "http:" ||
+      url.protocol === "https:"
+    );
+  } catch {
+    return false;
+  }
+}
+
+// ==========================================
+// VALIDATE OWNER
+// ==========================================
+
+async function validateOwner(ownerId) {
+  const possibleIds = [
+    { _id: ownerId },
+    { id: ownerId },
+  ];
+
+  if (ObjectId.isValid(ownerId)) {
+    possibleIds.push({
+      _id: new ObjectId(ownerId),
+    });
+  }
+
+  const owner = await userCollection.findOne({
+    $or: possibleIds,
+  });
+
+  if (!owner) {
+    console.log("Owner not found in Better Auth user collection.");
+    return null;
+  }
+
+  if (owner.role !== "owner") {
+    console.log("User does not have owner role:", owner.role);
+    return null;
+  }
+
+  return owner;
+}
 
 
 const VALID_RENTAL_TYPES = ["daily", "weekly", "monthly"];
@@ -759,6 +864,308 @@ app.delete("/equipment/:id", async (req, res) => {
     return res.status(500).send({
       success: false,
       message: "Failed to delete equipment",
+    });
+  }
+});
+
+// rentals request all
+
+app.get("/owner/:ownerId/rentals", async (req, res) => {
+  try {
+    const { ownerId } = req.params;
+
+    if (!ObjectId.isValid(ownerId)) {
+      return res.status(400).send({
+        success: false,
+        message: "Invalid owner ID",
+      });
+    }
+
+    const ownerObjectId = new ObjectId(ownerId);
+
+    // Find equipment belonging to this owner.
+    const ownerEquipment = await equipmentCollection
+      .find({ ownerId: ownerObjectId })
+      .project({ _id: 1 })
+      .toArray();
+
+    const equipmentIds = ownerEquipment.map(
+      (equipment) => equipment._id
+    );
+
+    if (equipmentIds.length === 0) {
+      return res.status(200).send({
+        success: true,
+        count: 0,
+        data: [],
+      });
+    }
+
+    // Find rentals associated with the owner's equipment.
+    const rentals = await rentalsCollection
+      .find({
+        equipmentId: { $in: equipmentIds },
+      })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    return res.status(200).send({
+      success: true,
+      count: rentals.length,
+      data: rentals,
+    });
+  } catch (error) {
+    console.error("GET OWNER RENTALS ERROR:", error);
+
+    return res.status(500).send({
+      success: false,
+      message: "Failed to retrieve owner rentals",
+      error:
+        error instanceof Error
+          ? error.message
+          : "Unknown server error",
+    });
+  }
+});
+
+
+// GET OWNER PROFILE
+
+app.get("/owner/:ownerId/profile", async (req, res) => {
+  try {
+    const { ownerId } = req.params;
+
+    if (!isValidOwnerId(ownerId)) {
+      return res.status(400).send({
+        success: false,
+        message: "Invalid owner ID.",
+      });
+    }
+
+    const owner = await validateOwner(ownerId);
+
+    if (!owner) {
+      return res.status(404).send({
+        success: false,
+        message: "Owner account not found.",
+      });
+    }
+
+    const profile = await profileCollection.findOne({ ownerId });
+
+    return res.status(200).send({
+      success: true,
+      data: profile || {
+        ownerId,
+        name: owner.name || "",
+        email: owner.email || "",
+        phone: "",
+        avatarUrl: owner.image || "",
+        businessName: "",
+        businessDescription: "",
+        businessPhone: "",
+        businessLocation: "",
+        deliveryAddress: {
+          street: "",
+          city: "",
+          district: "",
+          postalCode: "",
+          instructions: "",
+        },
+      },
+    });
+  } catch (error) {
+    console.error("========== PROFILE ERROR ==========");
+    console.error("Error name:", error.name);
+    console.error("Error message:", error.message);
+    console.error("Full error:", error.stack);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to load owner profile.",
+      error: error.message,
+    });
+  }
+});
+
+
+// UPDATE OWNER PROFILE
+
+
+// ==========================================
+// UPDATE OWNER PROFILE
+// ==========================================
+
+app.put("/owner/:ownerId/profile", async (req, res) => {
+  try {
+    console.log("========== UPDATE OWNER PROFILE ==========");
+
+    const { ownerId } = req.params;
+
+    // Validate owner ID
+    if (!isValidOwnerId(ownerId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid owner ID.",
+      });
+    }
+
+    // Verify owner account
+    const owner = await validateOwner(ownerId);
+
+    if (!owner) {
+      return res.status(404).json({
+        success: false,
+        message: "Owner account not found.",
+      });
+    }
+
+    // Get request body
+    const {
+      name,
+      email,
+      phone,
+      avatarUrl,
+      businessName,
+      businessDescription,
+      businessPhone,
+      businessLocation,
+      deliveryAddress,
+    } = req.body || {};
+
+    // ==========================================
+    // PERSONAL INFORMATION VALIDATION
+    // ==========================================
+
+    const cleanedName = cleanString(name, 100);
+    const cleanedEmail = cleanString(email, 150).toLowerCase();
+    const cleanedPhone = cleanString(phone, 30);
+    const cleanedAvatar = cleanString(avatarUrl, 1000);
+
+    if (cleanedName.length < 3) {
+      return res.status(400).json({
+        success: false,
+        message: "Name must contain at least 3 characters.",
+      });
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide a valid contact email.",
+      });
+    }
+
+    if (!cleanedPhone) {
+      return res.status(400).json({
+        success: false,
+        message: "Phone number is required.",
+      });
+    }
+
+    if (!isValidHttpUrl(cleanedAvatar)) {
+      return res.status(400).json({
+        success: false,
+        message: "Avatar must be a valid HTTP or HTTPS URL.",
+      });
+    }
+
+    // ==========================================
+    // DELIVERY ADDRESS
+    // ==========================================
+
+    const address = {
+      street: cleanString(deliveryAddress?.street, 250),
+      city: cleanString(deliveryAddress?.city, 100),
+      district: cleanString(deliveryAddress?.district, 100),
+      postalCode: cleanString(deliveryAddress?.postalCode, 30),
+      instructions: cleanString(
+        deliveryAddress?.instructions,
+        500
+      ),
+    };
+
+    // ==========================================
+    // PROFILE DATA
+    // ==========================================
+
+    const profileData = {
+      ownerId,
+      name: cleanedName,
+      email: cleanedEmail,
+      phone: cleanedPhone,
+      avatarUrl: cleanedAvatar,
+
+      businessName: cleanString(businessName, 150),
+      businessDescription: cleanString(
+        businessDescription,
+        1000
+      ),
+      businessPhone: cleanString(businessPhone, 30),
+      businessLocation: cleanString(businessLocation, 250),
+
+      deliveryAddress: address,
+
+      updatedAt: new Date(),
+    };
+
+    // ==========================================
+    // CHECK EXISTING PROFILE
+    // ==========================================
+
+    const existingProfile = await profileCollection.findOne({
+      ownerId,
+    });
+
+    if (!existingProfile) {
+      profileData.createdAt = new Date();
+    }
+
+    // ==========================================
+    // SAVE PROFILE
+    // ==========================================
+
+    await profileCollection.updateOne(
+      { ownerId },
+      {
+        $set: profileData,
+      },
+      {
+        upsert: true,
+      }
+    );
+
+    // ==========================================
+    // GET UPDATED PROFILE
+    // ==========================================
+
+    const savedProfile = await profileCollection.findOne({
+      ownerId,
+    });
+
+    console.log("Owner profile updated successfully:", ownerId);
+
+    return res.status(200).json({
+      success: true,
+      message: "Profile updated successfully.",
+      data: savedProfile,
+    });
+  } catch (error) {
+    console.error(
+      "========== UPDATE OWNER PROFILE ERROR =========="
+    );
+
+    console.error("Error name:", error.name);
+    console.error("Error message:", error.message);
+    console.error("Full error:", error.stack);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to update owner profile.",
+      error:
+        process.env.NODE_ENV === "development"
+          ? error.message
+          : undefined,
     });
   }
 });
