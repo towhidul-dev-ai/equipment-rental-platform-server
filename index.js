@@ -63,6 +63,7 @@ import "dotenv/config";
 import { MongoClient, ObjectId } from "mongodb";
 
 import { createAdminEquipmentRoutes } from "./routes/adminEquipmentRoutes.js";
+import createAdminRentalRoutes from "./routes/adminRentalRoutes.js";
 
 const app = express();
 
@@ -225,6 +226,28 @@ const sendError = (res, statusCode, message) => {
   });
 };
 
+// const createAdminRentalRoutes = require("./routes/adminRentalRoutes");
+
+// // Use the SAME admin middleware already protecting your existing
+// // admin users and admin equipment routes.
+// const adminRentalRoutes = createAdminRentalRoutes({
+//   rentalsCollection,
+//   userCollection,
+//   equipmentCollection,
+//   profileCollection
+//   // Replace with your actual existing middleware variable.
+// });
+
+const adminRentalRoutes = createAdminRentalRoutes({
+  rentalsCollection,
+  userCollection,
+  equipmentCollection,
+  profileCollection,
+  // requireAdmin: yourExistingAdminMiddleware,
+});
+
+
+
 ////////////////
 
 
@@ -250,6 +273,12 @@ app.use(
   "/api/admin/equipment",
   createAdminEquipmentRoutes(equipmentCollection)
 );
+
+
+app.use("/api/admin/rentals", adminRentalRoutes);
+
+// app.use("/api/admin/rentals", adminRentalRoutes);
+
 
 // Equipment API
 app.get("/equipment", async (req, res) => {
