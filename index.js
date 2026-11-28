@@ -75,6 +75,55 @@ const equipmentCollection = db.collection("equipment");
 const rentalsCollection = db.collection("rentals");
 const profileCollection = db.collection("profile");
 
+
+const VALID_RENTAL_TYPES = ["daily", "weekly", "monthly"];
+
+const VALID_CONDITIONS = [
+  "new",
+  "like-new",
+  "good",
+  "fair",
+];
+
+const isValidObjectId = (id) => {
+  return typeof id === "string" && ObjectId.isValid(id);
+};
+
+const isValidImageUrl = (value) => {
+  try {
+    const url = new URL(value);
+
+    return (
+      url.protocol === "http:" ||
+      url.protocol === "https:"
+    );
+  } catch {
+    return false;
+  }
+};
+
+const normalizeOptionalString = (value) => {
+  if (typeof value !== "string") return "";
+
+  return value.trim();
+};
+
+const sendError = (res, statusCode, message) => {
+  return res.status(statusCode).json({
+    success: false,
+    message,
+  });
+};
+
+////////////////
+
+
+const isValidId = (id) => ObjectId.isValid(id);
+
+const validRentalTypes = ["daily", "weekly", "monthly"];
+const validConditions = ["new", "like-new", "good", "fair"];
+const validStatuses = ["pending", "approved", "rejected"];
+
 // MongoDB connection
 async function connectToMongoDB() {
   try {
@@ -124,14 +173,20 @@ app.get("/equipment/:id", async (req, res) => {
 // OWNER API 01: POST /owner/:ownerId/equipment
 // ADD EQUIPMENT
 
-app.post("/owner/:ownerId/equipment", async (req, res) => {
+
+
+app.post("/owner/:ownerId/equipment", /* verifyToken, */ async (req, res) => {
   try {
     const { ownerId } = req.params;
 
-    if (!isValidId(ownerId)) {
-      return res.status(400).send({ message: "Invalid owner ID" });
+    console.log("[ADD EQUIPMENT] Request received:", ownerId);
+
+    // 1. Validate owner ID
+    if (!isValidObjectId(ownerId)) {
+      return sendError(res, 400, "Invalid owner ID");
     }
 
+    // 2. Extract request body
     const {
       name,
       description,
@@ -144,88 +199,378 @@ app.post("/owner/:ownerId/equipment", async (req, res) => {
       brand,
       model,
       image,
+      additionalImages = [],
       terms,
-    } = req.body;
+    } = req.body || {};
 
+    // 3. Validate required text fields
+    const requiredFields = {
+      name,
+      description,
+      category,
+      location,
+      image,
+    };
+
+    for (const [field, value] of Object.entries(requiredFields)) {
+      if (typeof value !== "string" || !value.trim()) {
+        return sendError(
+          res,
+          400,
+          `${field.charAt(0).toUpperCase() + field.slice(1)} is required`
+        );
+      }
+    }
+
+    // 4. Validate price and quantity
     if (
-      !name?.trim() ||
-      !description?.trim() ||
-      !category ||
-      !location?.trim() ||
       price === undefined ||
-      !rentalType ||
+      price === null ||
+      price === "" ||
       quantity === undefined ||
-      !condition ||
-      !image
+      quantity === null ||
+      quantity === ""
     ) {
-      return res.status(400).send({
-        message: "Please complete all required fields",
-      });
+      return sendError(res, 400, "Price and quantity are required");
     }
 
     const numericPrice = Number(price);
     const numericQuantity = Number(quantity);
 
     if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
-      return res.status(400).send({ message: "Invalid rental price" });
+      return sendError(
+        res,
+        400,
+        "Rental price must be greater than zero"
+      );
     }
 
-    if (!Number.isInteger(numericQuantity) || numericQuantity < 1) {
-      return res.status(400).send({ message: "Invalid quantity" });
+    if (
+      !Number.isSafeInteger(numericQuantity) ||
+      numericQuantity < 1
+    ) {
+      return sendError(
+        res,
+        400,
+        "Quantity must be a positive whole number"
+      );
     }
 
-    if (!validRentalTypes.includes(rentalType)) {
-      return res.status(400).send({ message: "Invalid rental type" });
+    // 5. Validate main image URL
+    const mainImage = image.trim();
+
+    if (!isValidImageUrl(mainImage)) {
+      return sendError(
+        res,
+        400,
+        "Please provide a valid main image URL"
+      );
     }
 
-    if (!validConditions.includes(condition)) {
-      return res.status(400).send({ message: "Invalid condition" });
+    // 6. Validate additional image URLs
+    if (!Array.isArray(additionalImages)) {
+      return sendError(
+        res,
+        400,
+        "Additional images must be an array"
+      );
     }
 
-    const owner = await userCollection.findOne({
-      _id: new ObjectId(ownerId),
+    const validAdditionalImages = [];
+
+    for (const url of additionalImages) {
+      if (typeof url !== "string") {
+        return sendError(
+          res,
+          400,
+          "Additional image URLs must be strings"
+        );
+      }
+
+      const trimmedUrl = url.trim();
+
+      if (!trimmedUrl) continue;
+
+      if (!isValidImageUrl(trimmedUrl)) {
+        return sendError(
+          res,
+          400,
+          "One or more additional image URLs are invalid"
+        );
+      }
+
+      validAdditionalImages.push(trimmedUrl);
+    }
+
+    // 7. Validate rental type
+    if (!VALID_RENTAL_TYPES.includes(rentalType)) {
+      return sendError(res, 400, "Invalid rental type");
+    }
+
+    // 8. Validate equipment condition
+    if (!VALID_CONDITIONS.includes(condition)) {
+      return sendError(res, 400, "Invalid equipment condition");
+    }
+
+    // 9. Find owner
+    const objectId = new ObjectId(ownerId);
+
+    let owner = await userCollection.findOne({
+      _id: objectId,
     });
 
+    // Support string IDs if your user collection uses them
     if (!owner) {
-      return res.status(404).send({ message: "Owner account not found" });
+      owner = await userCollection.findOne({
+        _id: ownerId,
+      });
     }
 
+    if (!owner) {
+      return sendError(res, 404, "Owner account not found");
+    }
+
+    // 10. Verify owner role
+    if (owner.role !== "owner") {
+      return sendError(
+        res,
+        403,
+        "Only registered equipment owners can add equipment"
+      );
+    }
+
+    /*
+      IMPORTANT AUTHENTICATION CHECK:
+
+      After configuring verifyToken middleware, use the
+      authenticated user's ID here.
+
+      Example:
+      if (req.user.id !== ownerId) {
+        return sendError(res, 403, "You cannot add equipment for another owner");
+      }
+
+      Do not trust ownerId from the URL alone.
+    */
+
+    // 11. Prepare equipment document
     const equipment = {
       name: name.trim(),
       description: description.trim(),
-      category,
+      category: category.trim(),
       location: location.trim(),
+
       price: numericPrice,
       rentalType,
       quantity: numericQuantity,
       condition,
-      brand: brand || "",
-      model: model || "",
-      image,
-      terms: terms || "",
-      ownerId: new ObjectId(ownerId),
+
+      brand: normalizeOptionalString(brand),
+      model: normalizeOptionalString(model),
+
+      // Normal image URL
+      image: mainImage,
+      additionalImages: validAdditionalImages,
+
+      terms: normalizeOptionalString(terms),
+
+      ownerId: owner._id,
+
       ownerInfo: {
-        name: owner.name,
-        email: owner.email,
+        name: owner.name || "",
+        email: owner.email || "",
         image: owner.image || "",
       },
+
+      // Always set status on the backend
       status: "pending",
+
       createdAt: new Date(),
       updatedAt: new Date(),
     };
 
+    // 12. Insert into MongoDB
     const result = await equipmentCollection.insertOne(equipment);
 
-    res.status(201).send({
+    if (!result.acknowledged) {
+      throw new Error("Equipment could not be saved");
+    }
+
+    console.log(
+      "[ADD EQUIPMENT] Successfully created:",
+      result.insertedId.toString()
+    );
+
+    // 13. Success response
+    return res.status(201).json({
       success: true,
       message: "Equipment added successfully",
-      insertedId: result.insertedId,
+      data: {
+        ...equipment,
+        _id: result.insertedId,
+      },
     });
+
   } catch (error) {
-    console.error("Add equipment error:", error);
-    res.status(500).send({ message: "Failed to add equipment" });
+    console.error("[ADD EQUIPMENT] Internal Server Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "An unexpected error occurred while adding equipment",
+      error:
+        process.env.NODE_ENV === "development"
+          ? error.message
+          : undefined,
+    });
   }
 });
+
+// GET: ALL EQUIPMENT FOR ONE OWNER
+// GET /owner/:ownerId/equipment
+
+
+app.get(
+  "/owner/:ownerId/equipment",
+  /* verifyToken, */
+  async (req, res) => {
+    try {
+      const { ownerId } = req.params;
+
+      if (!isValidObjectId(ownerId)) {
+        return sendError(res, 400, "Invalid owner ID");
+      }
+
+      const owner = await findOwnerById(ownerId);
+
+      if (!owner) {
+        return sendError(res, 404, "Owner account not found");
+      }
+
+      const equipment = await equipmentCollection
+        .find({ ownerId: owner._id })
+        .sort({ createdAt: -1 })
+        .toArray();
+
+      return res.status(200).json({
+        success: true,
+        count: equipment.length,
+        data: equipment,
+      });
+    } catch (error) {
+      console.error("[GET OWNER EQUIPMENT]", error);
+
+      return sendError(
+        res,
+        500,
+        "Failed to fetch owner equipment"
+      );
+    }
+  }
+);
+
+// app.post("/owner/:ownerId/equipment", async (req, res) => {
+//   try {
+//     const { ownerId } = req.params;
+
+//     if (!isValidId(ownerId)) {
+//       return res.status(400).send({ message: "Invalid owner ID" });
+//     }
+
+//     const {
+//       name,
+//       description,
+//       category,
+//       location,
+//       price,
+//       rentalType,
+//       quantity,
+//       condition,
+//       brand,
+//       model,
+//       image,
+//       terms,
+//     } = req.body;
+
+//     if (
+//       !name?.trim() ||
+//       !description?.trim() ||
+//       !category ||
+//       !location?.trim() ||
+//       price === undefined ||
+//       !rentalType ||
+//       quantity === undefined ||
+//       !condition ||
+//       !image
+//     ) {
+//       return res.status(400).send({
+//         message: "Please complete all required fields",
+//       });
+//     }
+
+//     const numericPrice = Number(price);
+//     const numericQuantity = Number(quantity);
+
+//     if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
+//       return res.status(400).send({ message: "Invalid rental price" });
+//     }
+
+//     if (!Number.isInteger(numericQuantity) || numericQuantity < 1) {
+//       return res.status(400).send({ message: "Invalid quantity" });
+//     }
+
+//     if (!validRentalTypes.includes(rentalType)) {
+//       return res.status(400).send({ message: "Invalid rental type" });
+//     }
+
+//     if (!validConditions.includes(condition)) {
+//       return res.status(400).send({ message: "Invalid condition" });
+//     }
+
+//     const owner = await userCollection.findOne({
+//       _id: new ObjectId(ownerId),
+//     });
+
+//     if (!owner) {
+//       return res.status(404).send({ message: "Owner account not found" });
+//     }
+
+//     const equipment = {
+//       name: name.trim(),
+//       description: description.trim(),
+//       category,
+//       location: location.trim(),
+//       price: numericPrice,
+//       rentalType,
+//       quantity: numericQuantity,
+//       condition,
+//       brand: brand || "",
+//       model: model || "",
+//       image,
+//       terms: terms || "",
+//       ownerId: new ObjectId(ownerId),
+//       ownerInfo: {
+//         name: owner.name,
+//         email: owner.email,
+//         image: owner.image || "",
+//       },
+//       status: "pending",
+//       createdAt: new Date(),
+//       updatedAt: new Date(),
+//     };
+
+//     const result = await equipmentCollection.insertOne(equipment);
+
+//     res.status(201).send({
+//       success: true,
+//       message: "Equipment added successfully",
+//       insertedId: result.insertedId,
+//     });
+//   } catch (error) {
+//     console.error("Add equipment error:", error);
+//     res.status(500).send({ message: "Failed to add equipment" });
+//   }
+// });
+
 
 
 
