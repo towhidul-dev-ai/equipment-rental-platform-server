@@ -62,6 +62,8 @@ import cors from "cors";
 import "dotenv/config";
 import { MongoClient, ObjectId } from "mongodb";
 
+import { createAdminEquipmentRoutes } from "./routes/adminEquipmentRoutes.js";
+
 const app = express();
 
 
@@ -74,6 +76,9 @@ const app = express();
 const allowedOrigins = [
   "http://localhost:3000",
 ];
+
+
+
 
 app.use(
   cors({
@@ -239,6 +244,12 @@ async function connectToMongoDB() {
     process.exit(1);
   }
 }
+
+
+app.use(
+  "/api/admin/equipment",
+  createAdminEquipmentRoutes(equipmentCollection)
+);
 
 // Equipment API
 app.get("/equipment", async (req, res) => {
