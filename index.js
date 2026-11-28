@@ -65,6 +65,10 @@ import { MongoClient, ObjectId } from "mongodb";
 import { createAdminEquipmentRoutes } from "./routes/adminEquipmentRoutes.js";
 import createAdminRentalRoutes from "./routes/adminRentalRoutes.js";
 import createAdminProfileRoutes from "./routes/adminProfileRoutes.js";
+import createCustomerRentalRoutes from "./routes/customerRentalRoutes.js";
+
+import createFeaturedEquipmentRoutes from "./routes/featuredEquipmentRoutes.js";
+
 
 // import { auth } from "./auth.ts";
 // import createAdminProfileRoutes from "./routes/adminProfileRoutes.js";
@@ -257,6 +261,15 @@ const adminProfileRoutes = createAdminProfileRoutes({
   profileCollection,
 });
 
+const customerRentalRoutes = createCustomerRentalRoutes({
+  rentalsCollection,
+  equipmentCollection,
+});
+
+
+const featuredEquipmentRoutes = createFeaturedEquipmentRoutes({
+  equipmentCollection,
+});
 
 
 ////////////////
@@ -290,8 +303,55 @@ app.use("/api/admin/rentals", adminRentalRoutes);
 
 app.use("/api/admin/profile", adminProfileRoutes);
 
+app.use("/api/customer/rentals", customerRentalRoutes);
+
+app.use("/api/featured-equipment", featuredEquipmentRoutes);
+
 // app.use("/api/admin/rentals", adminRentalRoutes);
 
+
+
+// Get approved equipment details (Public API)
+app.get("/equipment/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid equipment ID.",
+      });
+    }
+
+    const equipment = await equipmentCollection.findOne({
+      _id: new ObjectId(id),
+      status: "approved",
+    });
+
+    if (!equipment) {
+      return res.status(404).json({
+        success: false,
+        message: "Equipment not found or not available.",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        ...equipment,
+        _id: equipment._id.toString(),
+        ownerId: equipment.ownerId?.toString(),
+      },
+    });
+  } catch (error) {
+    console.error("Get customer equipment details error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch equipment details.",
+    });
+  }
+});
 
 // Equipment API
 app.get("/equipment", async (req, res) => {
