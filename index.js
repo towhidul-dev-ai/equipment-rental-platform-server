@@ -64,6 +64,10 @@ import { MongoClient, ObjectId } from "mongodb";
 
 import { createAdminEquipmentRoutes } from "./routes/adminEquipmentRoutes.js";
 import createAdminRentalRoutes from "./routes/adminRentalRoutes.js";
+import createAdminProfileRoutes from "./routes/adminProfileRoutes.js";
+
+// import { auth } from "./auth.ts";
+// import createAdminProfileRoutes from "./routes/adminProfileRoutes.js";
 
 const app = express();
 
@@ -101,6 +105,7 @@ app.use(
 
 
 app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 
 const client = new MongoClient(process.env.DB_URL);
 
@@ -246,6 +251,12 @@ const adminRentalRoutes = createAdminRentalRoutes({
   // requireAdmin: yourExistingAdminMiddleware,
 });
 
+const adminProfileRoutes = createAdminProfileRoutes({
+  // auth,
+  userCollection,
+  profileCollection,
+});
+
 
 
 ////////////////
@@ -276,6 +287,8 @@ app.use(
 
 
 app.use("/api/admin/rentals", adminRentalRoutes);
+
+app.use("/api/admin/profile", adminProfileRoutes);
 
 // app.use("/api/admin/rentals", adminRentalRoutes);
 
