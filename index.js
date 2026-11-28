@@ -170,6 +170,102 @@ app.get("/equipment/:id", async (req, res) => {
   }
 });
 
+// GET ALL EQUIPMENT FOR ONE OWNER
+// GET /owner/:ownerId/equipment
+
+app.get(
+  "/owner/:ownerId/equipment",
+  /* verifyToken, */
+  async (req, res) => {
+    const { ownerId } = req.params;
+
+    try {
+      console.log("[MY EQUIPMENT] Request received:", ownerId);
+
+      // Step 1: Validate owner ID
+      if (!ObjectId.isValid(ownerId)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid owner ID",
+        });
+      }
+
+      const ownerObjectId = new ObjectId(ownerId);
+
+      console.log("[MY EQUIPMENT] Searching owner...");
+
+      // Step 2: Find owner
+      let owner = await userCollection.findOne({
+        _id: ownerObjectId,
+      });
+
+      // Support string-based IDs
+      if (!owner) {
+        owner = await userCollection.findOne({
+          _id: ownerId,
+        });
+      }
+
+      if (!owner) {
+        console.log("[MY EQUIPMENT] Owner not found");
+
+        return res.status(404).json({
+          success: false,
+          message: "Owner account not found",
+        });
+      }
+
+      console.log("[MY EQUIPMENT] Owner found:", {
+        id: String(owner._id),
+        role: owner.role,
+      });
+
+      // Step 3: Check owner role
+      if (owner.role !== "owner") {
+        return res.status(403).json({
+          success: false,
+          message: "This account is not an equipment owner",
+        });
+      }
+
+      console.log("[MY EQUIPMENT] Searching equipment...");
+
+      // Step 4: Find equipment using either ID format
+      const equipment = await equipmentCollection
+        .find({
+          ownerId: {
+            $in: [owner._id, ownerObjectId, ownerId],
+          },
+        })
+        .sort({ createdAt: -1 })
+        .toArray();
+
+      console.log(
+        "[MY EQUIPMENT] Equipment found:",
+        equipment.length
+      );
+
+      // Step 5: Send response
+      return res.status(200).json({
+        success: true,
+        count: equipment.length,
+        data: equipment,
+      });
+    } catch (error) {
+      console.error("[MY EQUIPMENT] ERROR:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Failed to fetch owner equipment",
+        error:
+          process.env.NODE_ENV === "development"
+            ? error.message
+            : undefined,
+      });
+    }
+  }
+);
+
 // OWNER API 01: POST /owner/:ownerId/equipment
 // ADD EQUIPMENT
 
@@ -463,6 +559,308 @@ app.get(
         res,
         500,
         "Failed to fetch owner equipment"
+      );
+    }
+  }
+);
+
+
+// PATCH: UPDATE OWNER EQUIPMENT
+// PATCH /equipment/:id
+
+
+app.patch(
+  "/equipment/:id",
+  /* verifyToken, */
+  async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { ownerId } = req.body || {};
+
+      if (!isValidObjectId(id)) {
+        return sendError(res, 400, "Invalid equipment ID");
+      }
+
+      if (!isValidObjectId(ownerId)) {
+        return sendError(res, 400, "Invalid owner ID");
+      }
+
+      const owner = await findOwnerById(ownerId);
+
+      if (!owner) {
+        return sendError(res, 404, "Owner account not found");
+      }
+
+      const existingEquipment = await findOwnerEquipment(
+        owner,
+        id
+      );
+
+      if (!existingEquipment) {
+        return sendError(
+          res,
+          404,
+          "Equipment not found or you do not own this equipment"
+        );
+      }
+
+      const {
+        name,
+        description,
+        category,
+        location,
+        price,
+        rentalType,
+        quantity,
+        condition,
+        brand,
+        model,
+        image,
+        additionalImages,
+        terms,
+      } = req.body || {};
+
+      const updates = {};
+
+      // Only allow these fields to be updated.
+      // ownerId and status cannot be changed here.
+
+      if (name !== undefined) {
+        if (typeof name !== "string" || !name.trim()) {
+          return sendError(res, 400, "Equipment name is required");
+        }
+        updates.name = name.trim();
+      }
+
+      if (description !== undefined) {
+        if (
+          typeof description !== "string" ||
+          !description.trim()
+        ) {
+          return sendError(res, 400, "Description is required");
+        }
+        updates.description = description.trim();
+      }
+
+      if (category !== undefined) {
+        if (typeof category !== "string" || !category.trim()) {
+          return sendError(res, 400, "Category is required");
+        }
+        updates.category = category.trim();
+      }
+
+      if (location !== undefined) {
+        if (typeof location !== "string" || !location.trim()) {
+          return sendError(res, 400, "Location is required");
+        }
+        updates.location = location.trim();
+      }
+
+      if (price !== undefined) {
+        const numericPrice = Number(price);
+
+        if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
+          return sendError(
+            res,
+            400,
+            "Rental price must be greater than zero"
+          );
+        }
+
+        updates.price = numericPrice;
+      }
+
+      if (quantity !== undefined) {
+        const numericQuantity = Number(quantity);
+
+        if (
+          !Number.isSafeInteger(numericQuantity) ||
+          numericQuantity < 1
+        ) {
+          return sendError(
+            res,
+            400,
+            "Quantity must be a positive whole number"
+          );
+        }
+
+        updates.quantity = numericQuantity;
+      }
+
+      if (rentalType !== undefined) {
+        if (!VALID_RENTAL_TYPES.includes(rentalType)) {
+          return sendError(res, 400, "Invalid rental type");
+        }
+
+        updates.rentalType = rentalType;
+      }
+
+      if (condition !== undefined) {
+        if (!VALID_CONDITIONS.includes(condition)) {
+          return sendError(
+            res,
+            400,
+            "Invalid equipment condition"
+          );
+        }
+
+        updates.condition = condition;
+      }
+
+      if (brand !== undefined) {
+        updates.brand = normalizeOptionalString(brand);
+      }
+
+      if (model !== undefined) {
+        updates.model = normalizeOptionalString(model);
+      }
+
+      if (terms !== undefined) {
+        updates.terms = normalizeOptionalString(terms);
+      }
+
+      if (image !== undefined) {
+        if (
+          typeof image !== "string" ||
+          !isValidImageUrl(image.trim())
+        ) {
+          return sendError(res, 400, "Invalid main image URL");
+        }
+
+        updates.image = image.trim();
+      }
+
+      if (additionalImages !== undefined) {
+        if (!Array.isArray(additionalImages)) {
+          return sendError(
+            res,
+            400,
+            "Additional images must be an array"
+          );
+        }
+
+        const validImages = [];
+
+        for (const url of additionalImages) {
+          if (typeof url !== "string") {
+            return sendError(
+              res,
+              400,
+              "Additional image URLs must be strings"
+            );
+          }
+
+          const trimmedUrl = url.trim();
+
+          if (!trimmedUrl) continue;
+
+          if (!isValidImageUrl(trimmedUrl)) {
+            return sendError(
+              res,
+              400,
+              "One or more additional image URLs are invalid"
+            );
+          }
+
+          validImages.push(trimmedUrl);
+        }
+
+        updates.additionalImages = validImages;
+      }
+
+      if (Object.keys(updates).length === 0) {
+        return sendError(res, 400, "No valid fields provided");
+      }
+
+      updates.updatedAt = new Date();
+
+      const result = await equipmentCollection.updateOne(
+        {
+          _id: new ObjectId(id),
+          ownerId: owner._id,
+        },
+        {
+          $set: updates,
+        }
+      );
+
+      if (result.matchedCount === 0) {
+        return sendError(res, 404, "Equipment not found");
+      }
+
+      const updatedEquipment = await equipmentCollection.findOne({
+        _id: new ObjectId(id),
+        ownerId: owner._id,
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: "Equipment updated successfully",
+        data: updatedEquipment,
+      });
+    } catch (error) {
+      console.error("[UPDATE OWNER EQUIPMENT]", error);
+
+      return sendError(
+        res,
+        500,
+        "Failed to update equipment"
+      );
+    }
+  }
+);
+
+
+// DELETE: DELETE OWNER EQUIPMENT
+// DELETE /equipment/:id
+
+
+app.delete(
+  "/equipment/:id",
+  /* verifyToken, */
+  async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { ownerId } = req.body || {};
+
+      if (!isValidObjectId(id)) {
+        return sendError(res, 400, "Invalid equipment ID");
+      }
+
+      if (!isValidObjectId(ownerId)) {
+        return sendError(res, 400, "Invalid owner ID");
+      }
+
+      const owner = await findOwnerById(ownerId);
+
+      if (!owner) {
+        return sendError(res, 404, "Owner account not found");
+      }
+
+      const result = await equipmentCollection.deleteOne({
+        _id: new ObjectId(id),
+        ownerId: owner._id,
+      });
+
+      if (result.deletedCount === 0) {
+        return sendError(
+          res,
+          404,
+          "Equipment not found or you do not own this equipment"
+        );
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: "Equipment deleted successfully",
+      });
+    } catch (error) {
+      console.error("[DELETE OWNER EQUIPMENT]", error);
+
+      return sendError(
+        res,
+        500,
+        "Failed to delete equipment"
       );
     }
   }
