@@ -69,6 +69,8 @@ import createCustomerRentalRoutes from "./routes/customerRentalRoutes.js";
 
 import createFeaturedEquipmentRoutes from "./routes/featuredEquipmentRoutes.js";
 
+import createEquipmentRoutes from "./routes/equipmentRoutes.js";
+
 
 // import { auth } from "./auth.ts";
 // import createAdminProfileRoutes from "./routes/adminProfileRoutes.js";
@@ -271,6 +273,9 @@ const featuredEquipmentRoutes = createFeaturedEquipmentRoutes({
   equipmentCollection,
 });
 
+const equipmentRoutes = createEquipmentRoutes({
+  equipmentCollection,
+});
 
 ////////////////
 
@@ -306,6 +311,8 @@ app.use("/api/admin/profile", adminProfileRoutes);
 app.use("/api/customer/rentals", customerRentalRoutes);
 
 app.use("/api/featured-equipment", featuredEquipmentRoutes);
+
+app.use("/api/equipment", equipmentRoutes);
 
 // app.use("/api/admin/rentals", adminRentalRoutes);
 
