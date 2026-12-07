@@ -119,8 +119,8 @@ app.use(
 );
 
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+// app.use(express.json());
+// app.use(express.urlencoded({ extended: true }));
 
 
 
@@ -346,6 +346,136 @@ await paymentsCollection.createIndex(
 );
 
 
+app.post(
+  "/api/stripe/webhook",
+  express.raw({ type: "application/json" }),
+  async (req, res) => {
+    const signature = req.headers["stripe-signature"];
+
+    let event;
+
+    try {
+      event = stripe.webhooks.constructEvent(
+        req.body,
+        signature,
+        process.env.STRIPE_WEBHOOK_SECRET
+      );
+    } catch (error) {
+      console.error("Stripe webhook signature error:", error.message);
+      return res.status(400).send("Invalid Stripe webhook signature.");
+    }
+
+    try {
+      const successfulEvents = [
+        "checkout.session.completed",
+        "checkout.session.async_payment_succeeded",
+      ];
+
+      if (successfulEvents.includes(event.type)) {
+        const checkoutSession = event.data.object;
+
+        // A completed Checkout Session isn't necessarily paid
+        // when delayed payment methods are used.
+        if (checkoutSession.payment_status !== "paid") {
+          return res.json({ received: true });
+        }
+
+        const rentalId = checkoutSession.metadata?.rentalId;
+
+        if (!rentalId || !ObjectId.isValid(rentalId)) {
+          console.error("Webhook has an invalid rental ID.");
+          return res.status(400).json({ received: false });
+        }
+
+        const rentalObjectId = new ObjectId(rentalId);
+
+        const rental = await rentalsCollection.findOne({
+          _id: rentalObjectId,
+          stripeCheckoutSessionId: checkoutSession.id,
+        });
+
+        if (!rental) {
+          console.error("Matching rental not found:", rentalId);
+          return res.status(404).json({ received: false });
+        }
+
+        // Update the rental. Repeated webhook deliveries are safe.
+        await rentalsCollection.updateOne(
+          { _id: rentalObjectId },
+          {
+            $set: {
+              paymentStatus: "paid",
+              bookingStatus: "confirmed",
+              stripePaymentIntentId:
+                typeof checkoutSession.payment_intent === "string"
+                  ? checkoutSession.payment_intent
+                  : null,
+              paidAt: new Date(),
+              updatedAt: new Date(),
+            },
+          }
+        );
+
+        // Create one payment record per Checkout Session.
+        await paymentsCollection.updateOne(
+          { stripeCheckoutSessionId: checkoutSession.id },
+          {
+            $setOnInsert: {
+              rentalId: rentalObjectId,
+              customerId: rental.customerId,
+              amount: checkoutSession.amount_total / 100,
+              currency: checkoutSession.currency,
+              status: "paid",
+              stripeCheckoutSessionId: checkoutSession.id,
+              stripePaymentIntentId:
+                typeof checkoutSession.payment_intent === "string"
+                  ? checkoutSession.payment_intent
+                  : null,
+              createdAt: new Date(),
+              paidAt: new Date(),
+            },
+          },
+          { upsert: true }
+        );
+      }
+
+      if (
+        event.type === "checkout.session.expired" ||
+        event.type === "checkout.session.async_payment_failed"
+      ) {
+        const checkoutSession = event.data.object;
+        const rentalId = checkoutSession.metadata?.rentalId;
+
+        if (rentalId && ObjectId.isValid(rentalId)) {
+          await rentalsCollection.updateOne(
+            {
+              _id: new ObjectId(rentalId),
+              paymentStatus: "pending",
+            },
+            {
+              $set: {
+                paymentStatus: "failed",
+                bookingStatus: "cancelled",
+                updatedAt: new Date(),
+              },
+            }
+          );
+        }
+      }
+
+      return res.json({ received: true });
+    } catch (error) {
+      console.error("Stripe webhook processing error:", error);
+      return res.status(500).json({ received: false });
+    }
+  }
+);
+
+
+
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
 app.use(
   "/api/admin/equipment",
   createAdminEquipmentRoutes(equipmentCollection)
@@ -368,12 +498,12 @@ app.use("/api/favorites", favoriteRoutes);
 
 app.use("/api", rentRoutes);
 
-app.use("/api", createRentRoutes({
-  auth,
-  stripe,
-  equipmentCollection,
-  rentalsCollection,
-}));
+// app.use("/api", createRentRoutes({
+//   auth,
+//   stripe,
+//   equipmentCollection,
+//   rentalsCollection,
+// }));
 
 // Better Auth handler (Express 5)
 app.all("/api/auth/*splat", toNodeHandler(auth));
@@ -618,131 +748,8 @@ app.get(
 
 
 
-
-app.post(
-  "/api/stripe/webhook",
-  express.raw({ type: "application/json" }),
-  async (req, res) => {
-    const signature = req.headers["stripe-signature"];
-
-    let event;
-
-    try {
-      event = stripe.webhooks.constructEvent(
-        req.body,
-        signature,
-        process.env.STRIPE_WEBHOOK_SECRET
-      );
-    } catch (error) {
-      console.error("Stripe webhook signature error:", error.message);
-      return res.status(400).send("Invalid Stripe webhook signature.");
-    }
-
-    try {
-      const successfulEvents = [
-        "checkout.session.completed",
-        "checkout.session.async_payment_succeeded",
-      ];
-
-      if (successfulEvents.includes(event.type)) {
-        const checkoutSession = event.data.object;
-
-        // A completed Checkout Session isn't necessarily paid
-        // when delayed payment methods are used.
-        if (checkoutSession.payment_status !== "paid") {
-          return res.json({ received: true });
-        }
-
-        const rentalId = checkoutSession.metadata?.rentalId;
-
-        if (!rentalId || !ObjectId.isValid(rentalId)) {
-          console.error("Webhook has an invalid rental ID.");
-          return res.status(400).json({ received: false });
-        }
-
-        const rentalObjectId = new ObjectId(rentalId);
-
-        const rental = await rentalsCollection.findOne({
-          _id: rentalObjectId,
-          stripeCheckoutSessionId: checkoutSession.id,
-        });
-
-        if (!rental) {
-          console.error("Matching rental not found:", rentalId);
-          return res.status(404).json({ received: false });
-        }
-
-        // Update the rental. Repeated webhook deliveries are safe.
-        await rentalsCollection.updateOne(
-          { _id: rentalObjectId },
-          {
-            $set: {
-              paymentStatus: "paid",
-              bookingStatus: "confirmed",
-              stripePaymentIntentId:
-                typeof checkoutSession.payment_intent === "string"
-                  ? checkoutSession.payment_intent
-                  : null,
-              paidAt: new Date(),
-              updatedAt: new Date(),
-            },
-          }
-        );
-
-        // Create one payment record per Checkout Session.
-        await paymentsCollection.updateOne(
-          { stripeCheckoutSessionId: checkoutSession.id },
-          {
-            $setOnInsert: {
-              rentalId: rentalObjectId,
-              customerId: rental.customerId,
-              amount: checkoutSession.amount_total / 100,
-              currency: checkoutSession.currency,
-              status: "paid",
-              stripeCheckoutSessionId: checkoutSession.id,
-              stripePaymentIntentId:
-                typeof checkoutSession.payment_intent === "string"
-                  ? checkoutSession.payment_intent
-                  : null,
-              createdAt: new Date(),
-              paidAt: new Date(),
-            },
-          },
-          { upsert: true }
-        );
-      }
-
-      if (
-        event.type === "checkout.session.expired" ||
-        event.type === "checkout.session.async_payment_failed"
-      ) {
-        const checkoutSession = event.data.object;
-        const rentalId = checkoutSession.metadata?.rentalId;
-
-        if (rentalId && ObjectId.isValid(rentalId)) {
-          await rentalsCollection.updateOne(
-            {
-              _id: new ObjectId(rentalId),
-              paymentStatus: "pending",
-            },
-            {
-              $set: {
-                paymentStatus: "failed",
-                bookingStatus: "cancelled",
-                updatedAt: new Date(),
-              },
-            }
-          );
-        }
-      }
-
-      return res.json({ received: true });
-    } catch (error) {
-      console.error("Stripe webhook processing error:", error);
-      return res.status(500).json({ received: false });
-    }
-  }
-);
+// Other API routes can use JSON
+// app.use(express.json());
 
 
 // OWNER API 01: POST /owner/:ownerId/equipment
