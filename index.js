@@ -61,6 +61,9 @@ import express from "express";
 import cors from "cors";
 import "dotenv/config";
 import { MongoClient, ObjectId } from "mongodb";
+import { auth } from "./lib/auth.js";
+
+import { toNodeHandler } from "better-auth/node";
 
 import { createAdminEquipmentRoutes } from "./routes/adminEquipmentRoutes.js";
 import createAdminRentalRoutes from "./routes/adminRentalRoutes.js";
@@ -71,6 +74,12 @@ import createFeaturedEquipmentRoutes from "./routes/featuredEquipmentRoutes.js";
 
 import createEquipmentRoutes from "./routes/equipmentRoutes.js";
 
+
+
+import createFavoriteRoutes from "./routes/favoriteRoutes.js";
+
+import stripe from "./lib/stripe.js";
+import createRentRoutes from "./routes/rentRoutes.js";
 
 // import { auth } from "./auth.ts";
 // import createAdminProfileRoutes from "./routes/adminProfileRoutes.js";
@@ -113,6 +122,8 @@ app.use(
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+
+
 const client = new MongoClient(process.env.DB_URL);
 
 const db = client.db("rental-platform");
@@ -120,6 +131,21 @@ const userCollection = db.collection("user");
 const equipmentCollection = db.collection("equipment");
 const rentalsCollection = db.collection("rentals");
 const profileCollection = db.collection("profile");
+
+const paymentsCollection = db.collection("payments");
+
+const favoritesCollection = db.collection("favorites");
+
+
+await favoritesCollection.createIndex(
+  {
+    customerId: 1,
+    equipmentId: 1,
+  },
+  {
+    unique: true,
+  }
+);
 
 
 // ==========================================
@@ -277,6 +303,22 @@ const equipmentRoutes = createEquipmentRoutes({
   equipmentCollection,
 });
 
+
+const favoriteRoutes = createFavoriteRoutes({
+  auth,
+  favoritesCollection,
+  equipmentCollection,
+});
+
+
+const rentRoutes = createRentRoutes({
+  auth,
+  stripe,
+  equipmentCollection,
+  rentalsCollection,
+});
+
+
 ////////////////
 
 
@@ -298,6 +340,12 @@ async function connectToMongoDB() {
 }
 
 
+await paymentsCollection.createIndex(
+  { stripeCheckoutSessionId: 1 },
+  { unique: true }
+);
+
+
 app.use(
   "/api/admin/equipment",
   createAdminEquipmentRoutes(equipmentCollection)
@@ -314,9 +362,50 @@ app.use("/api/featured-equipment", featuredEquipmentRoutes);
 
 app.use("/api/equipment", equipmentRoutes);
 
+
+app.use("/api/favorites", favoriteRoutes);
+
+
+app.use("/api", rentRoutes);
+
+app.use("/api", createRentRoutes({
+  auth,
+  stripe,
+  equipmentCollection,
+  rentalsCollection,
+}));
+
+// Better Auth handler (Express 5)
+app.all("/api/auth/*splat", toNodeHandler(auth));
+
 // app.use("/api/admin/rentals", adminRentalRoutes);
 
 
+app.get("/api/auth-check", async (req, res) => {
+  try {
+    console.log("Auth check - Origin:", req.headers.origin);
+    console.log("Auth check - Cookie exists:", !!req.headers.cookie);
+
+    const session = await auth.api.getSession({
+      headers: fromNodeHeaders(req.headers),
+    });
+
+    console.log("Auth check - Session:", session);
+
+    return res.json({
+      authenticated: Boolean(session?.user?.id),
+      userId: session?.user?.id || null,
+      role: session?.user?.role || null,
+    });
+  } catch (error) {
+    console.error("Auth check failed:", error);
+
+    return res.status(500).json({
+      authenticated: false,
+      message: error.message,
+    });
+  }
+});
 
 // Get approved equipment details (Public API)
 app.get("/equipment/:id", async (req, res) => {
@@ -526,6 +615,135 @@ app.get(
     }
   }
 );
+
+
+
+
+app.post(
+  "/api/stripe/webhook",
+  express.raw({ type: "application/json" }),
+  async (req, res) => {
+    const signature = req.headers["stripe-signature"];
+
+    let event;
+
+    try {
+      event = stripe.webhooks.constructEvent(
+        req.body,
+        signature,
+        process.env.STRIPE_WEBHOOK_SECRET
+      );
+    } catch (error) {
+      console.error("Stripe webhook signature error:", error.message);
+      return res.status(400).send("Invalid Stripe webhook signature.");
+    }
+
+    try {
+      const successfulEvents = [
+        "checkout.session.completed",
+        "checkout.session.async_payment_succeeded",
+      ];
+
+      if (successfulEvents.includes(event.type)) {
+        const checkoutSession = event.data.object;
+
+        // A completed Checkout Session isn't necessarily paid
+        // when delayed payment methods are used.
+        if (checkoutSession.payment_status !== "paid") {
+          return res.json({ received: true });
+        }
+
+        const rentalId = checkoutSession.metadata?.rentalId;
+
+        if (!rentalId || !ObjectId.isValid(rentalId)) {
+          console.error("Webhook has an invalid rental ID.");
+          return res.status(400).json({ received: false });
+        }
+
+        const rentalObjectId = new ObjectId(rentalId);
+
+        const rental = await rentalsCollection.findOne({
+          _id: rentalObjectId,
+          stripeCheckoutSessionId: checkoutSession.id,
+        });
+
+        if (!rental) {
+          console.error("Matching rental not found:", rentalId);
+          return res.status(404).json({ received: false });
+        }
+
+        // Update the rental. Repeated webhook deliveries are safe.
+        await rentalsCollection.updateOne(
+          { _id: rentalObjectId },
+          {
+            $set: {
+              paymentStatus: "paid",
+              bookingStatus: "confirmed",
+              stripePaymentIntentId:
+                typeof checkoutSession.payment_intent === "string"
+                  ? checkoutSession.payment_intent
+                  : null,
+              paidAt: new Date(),
+              updatedAt: new Date(),
+            },
+          }
+        );
+
+        // Create one payment record per Checkout Session.
+        await paymentsCollection.updateOne(
+          { stripeCheckoutSessionId: checkoutSession.id },
+          {
+            $setOnInsert: {
+              rentalId: rentalObjectId,
+              customerId: rental.customerId,
+              amount: checkoutSession.amount_total / 100,
+              currency: checkoutSession.currency,
+              status: "paid",
+              stripeCheckoutSessionId: checkoutSession.id,
+              stripePaymentIntentId:
+                typeof checkoutSession.payment_intent === "string"
+                  ? checkoutSession.payment_intent
+                  : null,
+              createdAt: new Date(),
+              paidAt: new Date(),
+            },
+          },
+          { upsert: true }
+        );
+      }
+
+      if (
+        event.type === "checkout.session.expired" ||
+        event.type === "checkout.session.async_payment_failed"
+      ) {
+        const checkoutSession = event.data.object;
+        const rentalId = checkoutSession.metadata?.rentalId;
+
+        if (rentalId && ObjectId.isValid(rentalId)) {
+          await rentalsCollection.updateOne(
+            {
+              _id: new ObjectId(rentalId),
+              paymentStatus: "pending",
+            },
+            {
+              $set: {
+                paymentStatus: "failed",
+                bookingStatus: "cancelled",
+                updatedAt: new Date(),
+              },
+            }
+          );
+        }
+      }
+
+      return res.json({ received: true });
+    } catch (error) {
+      console.error("Stripe webhook processing error:", error);
+      return res.status(500).json({ received: false });
+    }
+  }
+);
+
 
 // OWNER API 01: POST /owner/:ownerId/equipment
 // ADD EQUIPMENT
