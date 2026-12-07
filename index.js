@@ -547,7 +547,14 @@ app.use(
 
 app.use("/api/featured-equipment", featuredEquipmentRoutes);
 
-app.use("/api/equipment", equipmentRoutes);
+// app.use("/api/equipment", equipmentRoutes);
+
+app.use(
+  "/equipment",
+  createEquipmentRoutes({
+    equipmentCollection,
+  })
+);
 
 
 // app.use("/api/favorites", favoriteRoutes);
@@ -700,15 +707,37 @@ app.get("/equipment/:id", async (req, res) => {
 
 // Equipment API
 
-
-app.get("/equipment", async (req, res) => {
+app.get("/api/equipment", async (req, res) => {
   try {
-    const result = await equipmentCollection.find({}).toArray();
-    res.send(result);
+    const result = await equipmentCollection
+      .find({ status: "approved" })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    res.status(200).send({
+      success: true,
+      data: result,
+      totalEquipment: result.length,
+    });
   } catch (error) {
-    res.status(500).send({ message: "Failed to fetch equipment" });
+    console.error("GET ALL EQUIPMENT ERROR:", error);
+
+    res.status(500).send({
+      success: false,
+      message: "Failed to fetch equipment",
+    });
   }
 });
+
+
+// app.get("/equipment", async (req, res) => {
+//   try {
+//     const result = await equipmentCollection.find({}).toArray();
+//     res.send(result);
+//   } catch (error) {
+//     res.status(500).send({ message: "Failed to fetch equipment" });
+//   }
+// });
 
 // PUBLIC API: GET EQUIPMENT DETAILS
 
