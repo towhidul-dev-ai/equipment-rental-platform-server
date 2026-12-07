@@ -2,6 +2,11 @@
 import express from "express";
 import createFavoriteController from "../controllers/favoriteController.js";
 
+import {
+  checkAuthenticateUser,
+  verifyRole,
+} from "../middlewares/authMiddleware.js";
+
 export default function createFavoriteRoutes({
   auth,
   favoritesCollection,
@@ -10,13 +15,16 @@ export default function createFavoriteRoutes({
   const router = express.Router();
 
   const controller = createFavoriteController({
-    auth,
+    // auth,
     favoritesCollection,
     equipmentCollection,
   });
 
+  
   // All favourite routes require an authenticated customer.
-  router.use(controller.requireCustomer);
+  // router.use(controller.requireCustomer);
+
+    router.use(checkAuthenticateUser, verifyRole(["customer"]));
 
   router.post("/", controller.addFavorite);
   router.get("/", controller.getFavorites);

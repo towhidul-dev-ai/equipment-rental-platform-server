@@ -81,6 +81,13 @@ import createFavoriteRoutes from "./routes/favoriteRoutes.js";
 import stripe from "./lib/stripe.js";
 import createRentRoutes from "./routes/rentRoutes.js";
 
+import {
+  checkAuthenticateUser,
+  verifyRole,
+} from "./middlewares/authMiddleware.js";
+import { jwtVerify } from "jose";
+import { APIError } from "better-auth";
+
 // import { auth } from "./auth.ts";
 // import createAdminProfileRoutes from "./routes/adminProfileRoutes.js";
 
@@ -472,6 +479,48 @@ app.post(
 );
 
 
+// const checkAutheticateUser = async (req, res, next) =>{
+
+//   const token = req.headers.authorization;
+
+//   if(!token){
+//     throw new APIError(401, "Unauthorized: No token provided");
+//   }
+
+//   const parseToken = token.split(" ")[1];
+
+//   try {
+//     const JWKS = createRemoteJWKSet(
+//       new URL(`${process.env.FRONTEND_URL}/api/auth/jwks`)
+//     )
+//     const { payload } = await jwtVerify(parseToken, JWKS, {
+//       issuer: process.env.FRONTEND_URL, // Should match your JWT issuer, which is the BASE_URL
+//       audience: process.env.FRONTEND_URL, // Should match your JWT audience, which is the BASE_URL by default
+//     })
+
+//     console.log("JWT payload:", payload);
+     
+//     }catch(e){
+//       throw new APIError(401, "Unauthorized: Invalid token");
+//     }
+
+//     next();
+// };
+
+// export const verifyRole = (roles) =>{
+//   return (req, res, next) => {
+
+//     // authenticated user role from the token
+//     const role = req.user?.role;
+
+//     if(!roles.includes(role)) {
+//       next()
+//     }else{
+//       throw new APIError(403, "Forbidden: Insufficient role");
+//     }
+  
+//   }
+// } 
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
@@ -486,17 +535,85 @@ app.use("/api/admin/rentals", adminRentalRoutes);
 
 app.use("/api/admin/profile", adminProfileRoutes);
 
-app.use("/api/customer/rentals", customerRentalRoutes);
+// app.use("/api/customer/rentals", customerRentalRoutes);
+
+app.use(
+  "/api/customer/rentals",
+  createCustomerRentalRoutes({
+    rentalsCollection,
+    equipmentCollection,
+  })
+);
 
 app.use("/api/featured-equipment", featuredEquipmentRoutes);
 
 app.use("/api/equipment", equipmentRoutes);
 
 
-app.use("/api/favorites", favoriteRoutes);
+// app.use("/api/favorites", favoriteRoutes);
+
+app.use(
+  "/api/favorites",
+  createFavoriteRoutes({
+    favoritesCollection,
+    equipmentCollection,
+  })
+);
 
 
 app.use("/api", rentRoutes);
+
+app.get(
+  "/api/customer/dashboard",
+  checkAuthenticateUser,
+  verifyRole(["customer"]),
+  async (req, res) => {
+    res.json({
+      success: true,
+      message: "Welcome to customer dashboard",
+      user: req.user,
+    });
+  }
+);
+
+app.get(
+  "/api/owner/dashboard",
+  checkAuthenticateUser,
+  verifyRole(["owner"]),
+  async (req, res) => {
+    res.json({
+      success: true,
+      message: "Welcome to owner dashboard",
+      user: req.user,
+    });
+  }
+);
+
+app.get(
+  "/api/admin/dashboard",
+  checkAuthenticateUser,
+  verifyRole(["admin"]),
+  async (req, res) => {
+    res.json({
+      success: true,
+      message: "Welcome to admin dashboard",
+      user: req.user,
+    });
+  }
+);
+
+app.get(
+  "/api/shared/dashboard",
+  checkAuthenticateUser,
+  verifyRole(["admin", "owner"]),
+  async (req, res) => {
+    res.json({
+      success: true,
+      user: req.user,
+    });
+  }
+);
+
 
 // app.use("/api", createRentRoutes({
 //   auth,
@@ -538,6 +655,8 @@ app.get("/api/auth-check", async (req, res) => {
 });
 
 // Get approved equipment details (Public API)
+
+
 app.get("/equipment/:id", async (req, res) => {
   try {
     const { id } = req.params;
@@ -580,6 +699,8 @@ app.get("/equipment/:id", async (req, res) => {
 });
 
 // Equipment API
+
+
 app.get("/equipment", async (req, res) => {
   try {
     const result = await equipmentCollection.find({}).toArray();
@@ -653,68 +774,29 @@ app.get("/equipment/:id", async (req, res) => {
 // GET ALL EQUIPMENT FOR ONE OWNER
 // GET /owner/:ownerId/equipment
 
-app.get(
-  "/owner/:ownerId/equipment",
-  /* verifyToken, */
-  async (req, res) => {
-    const { ownerId } = req.params;
 
+app.get(
+  "/owner/equipment",
+  checkAuthenticateUser,
+  verifyRole(["owner"]),
+  async (req, res) => {
     try {
+      // Get owner ID from the verified JWT
+      const ownerId = req.user.id;
+
       console.log("[MY EQUIPMENT] Request received:", ownerId);
 
-      // Step 1: Validate owner ID
-      if (!ObjectId.isValid(ownerId)) {
-        return res.status(400).json({
-          success: false,
-          message: "Invalid owner ID",
-        });
+      const ownerIds = [ownerId];
+
+      // Support both string-based IDs and MongoDB ObjectIds
+      if (ObjectId.isValid(ownerId)) {
+        ownerIds.push(new ObjectId(ownerId));
       }
 
-      const ownerObjectId = new ObjectId(ownerId);
-
-      console.log("[MY EQUIPMENT] Searching owner...");
-
-      // Step 2: Find owner
-      let owner = await userCollection.findOne({
-        _id: ownerObjectId,
-      });
-
-      // Support string-based IDs
-      if (!owner) {
-        owner = await userCollection.findOne({
-          _id: ownerId,
-        });
-      }
-
-      if (!owner) {
-        console.log("[MY EQUIPMENT] Owner not found");
-
-        return res.status(404).json({
-          success: false,
-          message: "Owner account not found",
-        });
-      }
-
-      console.log("[MY EQUIPMENT] Owner found:", {
-        id: String(owner._id),
-        role: owner.role,
-      });
-
-      // Step 3: Check owner role
-      if (owner.role !== "owner") {
-        return res.status(403).json({
-          success: false,
-          message: "This account is not an equipment owner",
-        });
-      }
-
-      console.log("[MY EQUIPMENT] Searching equipment...");
-
-      // Step 4: Find equipment using either ID format
       const equipment = await equipmentCollection
         .find({
           ownerId: {
-            $in: [owner._id, ownerObjectId, ownerId],
+            $in: ownerIds,
           },
         })
         .sort({ createdAt: -1 })
@@ -725,7 +807,6 @@ app.get(
         equipment.length
       );
 
-      // Step 5: Send response
       return res.status(200).json({
         success: true,
         count: equipment.length,
@@ -737,14 +818,104 @@ app.get(
       return res.status(500).json({
         success: false,
         message: "Failed to fetch owner equipment",
-        error:
-          process.env.NODE_ENV === "development"
-            ? error.message
-            : undefined,
       });
     }
   }
 );
+
+
+// app.get(
+//   "/owner/:ownerId/equipment", checkAuthenticateUser, verifyRole(["owner"]),
+//   /* verifyToken, */
+//   async (req, res) => {
+//     const { ownerId } = req.params;
+
+//     try {
+//       console.log("[MY EQUIPMENT] Request received:", ownerId);
+
+//       // Step 1: Validate owner ID
+//       if (!ObjectId.isValid(ownerId)) {
+//         return res.status(400).json({
+//           success: false,
+//           message: "Invalid owner ID",
+//         });
+//       }
+
+//       const ownerObjectId = new ObjectId(ownerId);
+
+//       console.log("[MY EQUIPMENT] Searching owner...");
+
+//       // Step 2: Find owner
+//       let owner = await userCollection.findOne({
+//         _id: ownerObjectId,
+//       });
+
+//       // Support string-based IDs
+//       if (!owner) {
+//         owner = await userCollection.findOne({
+//           _id: ownerId,
+//         });
+//       }
+
+//       if (!owner) {
+//         console.log("[MY EQUIPMENT] Owner not found");
+
+//         return res.status(404).json({
+//           success: false,
+//           message: "Owner account not found",
+//         });
+//       }
+
+//       console.log("[MY EQUIPMENT] Owner found:", {
+//         id: String(owner._id),
+//         role: owner.role,
+//       });
+
+//       // Step 3: Check owner role
+//       if (owner.role !== "owner") {
+//         return res.status(403).json({
+//           success: false,
+//           message: "This account is not an equipment owner",
+//         });
+//       }
+
+//       console.log("[MY EQUIPMENT] Searching equipment...");
+
+//       // Step 4: Find equipment using either ID format
+//       const equipment = await equipmentCollection
+//         .find({
+//           ownerId: {
+//             $in: [owner._id, ownerObjectId, ownerId],
+//           },
+//         })
+//         .sort({ createdAt: -1 })
+//         .toArray();
+
+//       console.log(
+//         "[MY EQUIPMENT] Equipment found:",
+//         equipment.length
+//       );
+
+//       // Step 5: Send response
+//       return res.status(200).json({
+//         success: true,
+//         count: equipment.length,
+//         data: equipment,
+//       });
+//     } catch (error) {
+//       console.error("[MY EQUIPMENT] ERROR:", error);
+
+//       return res.status(500).json({
+//         success: false,
+//         message: "Failed to fetch owner equipment",
+//         error:
+//           process.env.NODE_ENV === "development"
+//             ? error.message
+//             : undefined,
+//       });
+//     }
+//   }
+// );
 
 
 
@@ -757,9 +928,10 @@ app.get(
 
 
 
-app.post("/owner/:ownerId/equipment", /* verifyToken, */ async (req, res) => {
+app.post("/owner/:ownerId/equipment", checkAuthenticateUser, verifyRole(["owner"]), async (req, res) => {
   try {
-    const { ownerId } = req.params;
+    // const { ownerId } = req.params;
+    const ownerId = req.user.id;
 
     console.log("[ADD EQUIPMENT] Request received:", ownerId);
 
@@ -1011,25 +1183,26 @@ app.post("/owner/:ownerId/equipment", /* verifyToken, */ async (req, res) => {
 // GET /owner/:ownerId/equipment
 
 
+
 app.get(
-  "/owner/:ownerId/equipment",
-  /* verifyToken, */
+  "/owner/equipment",
+  checkAuthenticateUser,
+  verifyRole(["owner"]),
   async (req, res) => {
     try {
-      const { ownerId } = req.params;
+      const ownerId = req.user.id;
 
-      if (!isValidObjectId(ownerId)) {
-        return sendError(res, 400, "Invalid owner ID");
-      }
+      // Support both MongoDB ObjectId and string IDs
+      const ownerIds = [ownerId];
 
-      const owner = await findOwnerById(ownerId);
-
-      if (!owner) {
-        return sendError(res, 404, "Owner account not found");
+      if (ObjectId.isValid(ownerId)) {
+        ownerIds.push(new ObjectId(ownerId));
       }
 
       const equipment = await equipmentCollection
-        .find({ ownerId: owner._id })
+        .find({
+          ownerId: { $in: ownerIds },
+        })
         .sort({ createdAt: -1 })
         .toArray();
 
@@ -1051,469 +1224,929 @@ app.get(
 );
 
 
+// app.get(
+//   "/owner/:ownerId/equipment",
+//   /* verifyToken, */
+//   async (req, res) => {
+//     try {
+//       const { ownerId } = req.params;
+
+//       if (!isValidObjectId(ownerId)) {
+//         return sendError(res, 400, "Invalid owner ID");
+//       }
+
+//       const owner = await findOwnerById(ownerId);
+
+//       if (!owner) {
+//         return sendError(res, 404, "Owner account not found");
+//       }
+
+//       const equipment = await equipmentCollection
+//         .find({ ownerId: owner._id })
+//         .sort({ createdAt: -1 })
+//         .toArray();
+
+//       return res.status(200).json({
+//         success: true,
+//         count: equipment.length,
+//         data: equipment,
+//       });
+//     } catch (error) {
+//       console.error("[GET OWNER EQUIPMENT]", error);
+
+//       return sendError(
+//         res,
+//         500,
+//         "Failed to fetch owner equipment"
+//       );
+//     }
+//   }
+// );
+
+
 // PATCH: UPDATE OWNER EQUIPMENT
 // PATCH /equipment/:id
 
-app.patch("/equipment/:id", async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { ownerId, ...updates } = req.body;
 
-    console.log("[UPDATE] Equipment ID:", id);
-    console.log("[UPDATE] Owner ID:", ownerId);
+app.patch(
+  "/equipment/:id",
+  checkAuthenticateUser,
+  verifyRole(["owner"]),
+  async (req, res) => {
+    try {
+      const { id } = req.params;
 
-    if (!ObjectId.isValid(id) || !ObjectId.isValid(ownerId)) {
-      return res.status(400).send({
-        success: false,
-        message: "Invalid equipment or owner ID",
-      });
-    }
+      // Get owner ID from verified JWT
+      const ownerId = req.user.id;
 
-    // Verify that the user exists and is an owner
-    const owner = await userCollection.findOne({
-      _id: new ObjectId(ownerId),
-      role: "owner",
-    });
+      // Ignore ownerId and other protected fields from request body
+      const updates = req.body || {};
 
-    if (!owner) {
-      return res.status(403).send({
-        success: false,
-        message: "Owner not found or unauthorized",
-      });
-    }
+      console.log("[UPDATE] Equipment ID:", id);
+      console.log("[UPDATE] Owner ID:", ownerId);
 
-    // Only allow editable equipment fields
-    const allowedFields = [
-      "name",
-      "description",
-      "category",
-      "location",
-      "price",
-      "rentalType",
-      "quantity",
-      "condition",
-      "brand",
-      "model",
-      "image",
-      "additionalImages",
-      "terms",
-    ];
-
-    const updateData = {};
-
-    for (const field of allowedFields) {
-      if (updates[field] !== undefined) {
-        updateData[field] = updates[field];
+      if (!ObjectId.isValid(id)) {
+        return res.status(400).send({
+          success: false,
+          message: "Invalid equipment ID",
+        });
       }
-    }
 
-    if (Object.keys(updateData).length === 0) {
-      return res.status(400).send({
-        success: false,
-        message: "No valid fields provided for update",
-      });
-    }
+      // Only allow editable equipment fields
+      const allowedFields = [
+        "name",
+        "description",
+        "category",
+        "location",
+        "price",
+        "rentalType",
+        "quantity",
+        "condition",
+        "brand",
+        "model",
+        "image",
+        "additionalImages",
+        "terms",
+      ];
 
-    updateData.updatedAt = new Date();
+      const updateData = {};
 
-    // Match both equipment ID and its actual owner
-    const result = await equipmentCollection.updateOne(
-      {
+      for (const field of allowedFields) {
+        if (updates[field] !== undefined) {
+          updateData[field] = updates[field];
+        }
+      }
+
+      if (Object.keys(updateData).length === 0) {
+        return res.status(400).send({
+          success: false,
+          message: "No valid fields provided for update",
+        });
+      }
+
+      updateData.updatedAt = new Date();
+
+      // Match equipment ID and authenticated owner ID
+      const ownerIds = [ownerId];
+
+      if (ObjectId.isValid(ownerId)) {
+        ownerIds.push(new ObjectId(ownerId));
+      }
+
+      const equipmentQuery = {
         _id: new ObjectId(id),
-        ownerId: new ObjectId(ownerId),
-      },
-      {
-        $set: updateData,
-      }
-    );
+        ownerId: { $in: ownerIds },
+      };
 
-    if (result.matchedCount === 0) {
-      return res.status(404).send({
+      const result = await equipmentCollection.updateOne(
+        equipmentQuery,
+        {
+          $set: updateData,
+        }
+      );
+
+      if (result.matchedCount === 0) {
+        return res.status(404).send({
+          success: false,
+          message: "Equipment not found or you do not own this equipment",
+        });
+      }
+
+      const updatedEquipment = await equipmentCollection.findOne(
+        equipmentQuery
+      );
+
+      return res.status(200).send({
+        success: true,
+        message: "Equipment updated successfully",
+        data: updatedEquipment,
+      });
+    } catch (error) {
+      console.error("[UPDATE EQUIPMENT ERROR]:", error);
+
+      return res.status(500).send({
         success: false,
-        message: "Equipment not found or you do not own this equipment",
+        message: "Failed to update equipment",
       });
     }
-
-    const updatedEquipment = await equipmentCollection.findOne({
-      _id: new ObjectId(id),
-      ownerId: new ObjectId(ownerId),
-    });
-
-    return res.status(200).send({
-      success: true,
-      message: "Equipment updated successfully",
-      data: updatedEquipment,
-    });
-  } catch (error) {
-    console.error("[UPDATE EQUIPMENT ERROR]:", error);
-
-    return res.status(500).send({
-      success: false,
-      message: "Failed to update equipment",
-    });
   }
-});
+);
+
+
+// app.patch("/equipment/:id", async (req, res) => {
+//   try {
+//     const { id } = req.params;
+//     const { ownerId, ...updates } = req.body;
+
+//     console.log("[UPDATE] Equipment ID:", id);
+//     console.log("[UPDATE] Owner ID:", ownerId);
+
+//     if (!ObjectId.isValid(id) || !ObjectId.isValid(ownerId)) {
+//       return res.status(400).send({
+//         success: false,
+//         message: "Invalid equipment or owner ID",
+//       });
+//     }
+
+//     // Verify that the user exists and is an owner
+//     const owner = await userCollection.findOne({
+//       _id: new ObjectId(ownerId),
+//       role: "owner",
+//     });
+
+//     if (!owner) {
+//       return res.status(403).send({
+//         success: false,
+//         message: "Owner not found or unauthorized",
+//       });
+//     }
+
+//     // Only allow editable equipment fields
+//     const allowedFields = [
+//       "name",
+//       "description",
+//       "category",
+//       "location",
+//       "price",
+//       "rentalType",
+//       "quantity",
+//       "condition",
+//       "brand",
+//       "model",
+//       "image",
+//       "additionalImages",
+//       "terms",
+//     ];
+
+//     const updateData = {};
+
+//     for (const field of allowedFields) {
+//       if (updates[field] !== undefined) {
+//         updateData[field] = updates[field];
+//       }
+//     }
+
+//     if (Object.keys(updateData).length === 0) {
+//       return res.status(400).send({
+//         success: false,
+//         message: "No valid fields provided for update",
+//       });
+//     }
+
+//     updateData.updatedAt = new Date();
+
+//     // Match both equipment ID and its actual owner
+//     const result = await equipmentCollection.updateOne(
+//       {
+//         _id: new ObjectId(id),
+//         ownerId: new ObjectId(ownerId),
+//       },
+//       {
+//         $set: updateData,
+//       }
+//     );
+
+//     if (result.matchedCount === 0) {
+//       return res.status(404).send({
+//         success: false,
+//         message: "Equipment not found or you do not own this equipment",
+//       });
+//     }
+
+//     const updatedEquipment = await equipmentCollection.findOne({
+//       _id: new ObjectId(id),
+//       ownerId: new ObjectId(ownerId),
+//     });
+
+//     return res.status(200).send({
+//       success: true,
+//       message: "Equipment updated successfully",
+//       data: updatedEquipment,
+//     });
+//   } catch (error) {
+//     console.error("[UPDATE EQUIPMENT ERROR]:", error);
+
+//     return res.status(500).send({
+//       success: false,
+//       message: "Failed to update equipment",
+//     });
+//   }
+// });
 
 
 // DELETE: DELETE OWNER EQUIPMENT
 // DELETE /equipment/:id
 
-app.delete("/equipment/:id", async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { ownerId } = req.body;
 
-    console.log("[DELETE] Equipment ID:", id);
-    console.log("[DELETE] Owner ID:", ownerId);
 
-    if (!ObjectId.isValid(id) || !ObjectId.isValid(ownerId)) {
-      return res.status(400).send({
-        success: false,
-        message: "Invalid equipment or owner ID",
+app.delete(
+  "/equipment/:id",
+  checkAuthenticateUser,
+  verifyRole(["owner"]),
+  async (req, res) => {
+    try {
+      const { id } = req.params;
+
+      // Get owner ID from verified JWT
+      const ownerId = req.user.id;
+
+      console.log("[DELETE] Equipment ID:", id);
+      console.log("[DELETE] Owner ID:", ownerId);
+
+      if (!ObjectId.isValid(id)) {
+        return res.status(400).send({
+          success: false,
+          message: "Invalid equipment ID",
+        });
+      }
+
+      // Support both string and ObjectId owner IDs
+      const ownerIds = [ownerId];
+
+      if (ObjectId.isValid(ownerId)) {
+        ownerIds.push(new ObjectId(ownerId));
+      }
+
+      // Delete only equipment belonging to authenticated owner
+      const result = await equipmentCollection.deleteOne({
+        _id: new ObjectId(id),
+        ownerId: { $in: ownerIds },
       });
-    }
 
-    // Verify owner
-    const owner = await userCollection.findOne({
-      _id: new ObjectId(ownerId),
-      role: "owner",
-    });
+      if (result.deletedCount === 0) {
+        return res.status(404).send({
+          success: false,
+          message:
+            "Equipment not found or you do not own this equipment",
+        });
+      }
 
-    if (!owner) {
-      return res.status(403).send({
-        success: false,
-        message: "Owner not found or unauthorized",
-      });
-    }
-
-    // Delete only equipment created by this owner
-    const result = await equipmentCollection.deleteOne({
-      _id: new ObjectId(id),
-      ownerId: new ObjectId(ownerId),
-    });
-
-    if (result.deletedCount === 0) {
-      return res.status(404).send({
-        success: false,
-        message: "Equipment not found or you do not own this equipment",
-      });
-    }
-
-    return res.status(200).send({
-      success: true,
-      message: "Equipment deleted successfully",
-    });
-  } catch (error) {
-    console.error("[DELETE EQUIPMENT ERROR]:", error);
-
-    return res.status(500).send({
-      success: false,
-      message: "Failed to delete equipment",
-    });
-  }
-});
-
-// rentals request all
-
-app.get("/owner/:ownerId/rentals", async (req, res) => {
-  try {
-    const { ownerId } = req.params;
-
-    if (!ObjectId.isValid(ownerId)) {
-      return res.status(400).send({
-        success: false,
-        message: "Invalid owner ID",
-      });
-    }
-
-    const ownerObjectId = new ObjectId(ownerId);
-
-    // Find equipment belonging to this owner.
-    const ownerEquipment = await equipmentCollection
-      .find({ ownerId: ownerObjectId })
-      .project({ _id: 1 })
-      .toArray();
-
-    const equipmentIds = ownerEquipment.map(
-      (equipment) => equipment._id
-    );
-
-    if (equipmentIds.length === 0) {
       return res.status(200).send({
         success: true,
-        count: 0,
-        data: [],
+        message: "Equipment deleted successfully",
+      });
+    } catch (error) {
+      console.error("[DELETE EQUIPMENT ERROR]:", error);
+
+      return res.status(500).send({
+        success: false,
+        message: "Failed to delete equipment",
       });
     }
-
-    // Find rentals associated with the owner's equipment.
-    const rentals = await rentalsCollection
-      .find({
-        equipmentId: { $in: equipmentIds },
-      })
-      .sort({ createdAt: -1 })
-      .toArray();
-
-    return res.status(200).send({
-      success: true,
-      count: rentals.length,
-      data: rentals,
-    });
-  } catch (error) {
-    console.error("GET OWNER RENTALS ERROR:", error);
-
-    return res.status(500).send({
-      success: false,
-      message: "Failed to retrieve owner rentals",
-      error:
-        error instanceof Error
-          ? error.message
-          : "Unknown server error",
-    });
   }
-});
+);
+
+
+// app.delete("/equipment/:id", async (req, res) => {
+//   try {
+//     const { id } = req.params;
+//     const { ownerId } = req.body;
+
+//     console.log("[DELETE] Equipment ID:", id);
+//     console.log("[DELETE] Owner ID:", ownerId);
+
+//     if (!ObjectId.isValid(id) || !ObjectId.isValid(ownerId)) {
+//       return res.status(400).send({
+//         success: false,
+//         message: "Invalid equipment or owner ID",
+//       });
+//     }
+
+//     // Verify owner
+//     const owner = await userCollection.findOne({
+//       _id: new ObjectId(ownerId),
+//       role: "owner",
+//     });
+
+//     if (!owner) {
+//       return res.status(403).send({
+//         success: false,
+//         message: "Owner not found or unauthorized",
+//       });
+//     }
+
+//     // Delete only equipment created by this owner
+//     const result = await equipmentCollection.deleteOne({
+//       _id: new ObjectId(id),
+//       ownerId: new ObjectId(ownerId),
+//     });
+
+//     if (result.deletedCount === 0) {
+//       return res.status(404).send({
+//         success: false,
+//         message: "Equipment not found or you do not own this equipment",
+//       });
+//     }
+
+//     return res.status(200).send({
+//       success: true,
+//       message: "Equipment deleted successfully",
+//     });
+//   } catch (error) {
+//     console.error("[DELETE EQUIPMENT ERROR]:", error);
+
+//     return res.status(500).send({
+//       success: false,
+//       message: "Failed to delete equipment",
+//     });
+//   }
+// });
+
+// rentals request all   *****
+
+app.get(
+  "/owner/rentals",
+  checkAuthenticateUser,
+  verifyRole(["owner"]),
+  async (req, res) => {
+    try {
+      const ownerId = req.user.id;
+
+      // Find equipment belonging to this owner.
+      const ownerIds = [ownerId];
+
+      if (ObjectId.isValid(ownerId)) {
+        ownerIds.push(new ObjectId(ownerId));
+      }
+
+      const ownerEquipment = await equipmentCollection
+        .find({ ownerId: { $in: ownerIds } })
+        .project({ _id: 1 })
+        .toArray();
+
+      const equipmentIds = ownerEquipment.map(
+        (equipment) => equipment._id
+      );
+
+      if (equipmentIds.length === 0) {
+        return res.status(200).send({
+          success: true,
+          count: 0,
+          data: [],
+        });
+      }
+
+      // Find rentals associated with this owner's equipment.
+      const rentals = await rentalsCollection
+        .find({
+          equipmentId: { $in: equipmentIds },
+        })
+        .sort({ createdAt: -1 })
+        .toArray();
+
+      return res.status(200).send({
+        success: true,
+        count: rentals.length,
+        data: rentals,
+      });
+    } catch (error) {
+      console.error("GET OWNER RENTALS ERROR:", error);
+
+      return res.status(500).send({
+        success: false,
+        message: "Failed to retrieve owner rentals",
+      });
+    }
+  }
+);
+
+// app.get("/owner/:ownerId/rentals", async (req, res) => {
+//   try {
+//     const { ownerId } = req.params;
+
+//     if (!ObjectId.isValid(ownerId)) {
+//       return res.status(400).send({
+//         success: false,
+//         message: "Invalid owner ID",
+//       });
+//     }
+
+//     const ownerObjectId = new ObjectId(ownerId);
+
+//     // Find equipment belonging to this owner.
+//     const ownerEquipment = await equipmentCollection
+//       .find({ ownerId: ownerObjectId })
+//       .project({ _id: 1 })
+//       .toArray();
+
+//     const equipmentIds = ownerEquipment.map(
+//       (equipment) => equipment._id
+//     );
+
+//     if (equipmentIds.length === 0) {
+//       return res.status(200).send({
+//         success: true,
+//         count: 0,
+//         data: [],
+//       });
+//     }
+
+//     // Find rentals associated with the owner's equipment.
+//     const rentals = await rentalsCollection
+//       .find({
+//         equipmentId: { $in: equipmentIds },
+//       })
+//       .sort({ createdAt: -1 })
+//       .toArray();
+
+//     return res.status(200).send({
+//       success: true,
+//       count: rentals.length,
+//       data: rentals,
+//     });
+//   } catch (error) {
+//     console.error("GET OWNER RENTALS ERROR:", error);
+
+//     return res.status(500).send({
+//       success: false,
+//       message: "Failed to retrieve owner rentals",
+//       error:
+//         error instanceof Error
+//           ? error.message
+//           : "Unknown server error",
+//     });
+//   }
+// });
 
 
 // GET OWNER PROFILE
 
-app.get("/owner/:ownerId/profile", async (req, res) => {
-  try {
-    const { ownerId } = req.params;
+app.get(
+  "/owner/profile",
+  checkAuthenticateUser,
+  verifyRole(["owner"]),
+  async (req, res) => {
+    try {
+      const ownerId = req.user.id;
 
-    if (!isValidOwnerId(ownerId)) {
-      return res.status(400).send({
-        success: false,
-        message: "Invalid owner ID.",
+      // Find the authenticated owner.
+      const owner = await userCollection.findOne({
+        _id: ownerId,
+        role: "owner",
       });
-    }
 
-    const owner = await validateOwner(ownerId);
-
-    if (!owner) {
-      return res.status(404).send({
-        success: false,
-        message: "Owner account not found.",
-      });
-    }
-
-    const profile = await profileCollection.findOne({ ownerId });
-
-    return res.status(200).send({
-      success: true,
-      data: profile || {
-        ownerId,
-        name: owner.name || "",
-        email: owner.email || "",
-        phone: "",
-        avatarUrl: owner.image || "",
-        businessName: "",
-        businessDescription: "",
-        businessPhone: "",
-        businessLocation: "",
-        deliveryAddress: {
-          street: "",
-          city: "",
-          district: "",
-          postalCode: "",
-          instructions: "",
-        },
-      },
-    });
-  } catch (error) {
-    console.error("========== PROFILE ERROR ==========");
-    console.error("Error name:", error.name);
-    console.error("Error message:", error.message);
-    console.error("Full error:", error.stack);
-
-    return res.status(500).json({
-      success: false,
-      message: "Unable to load owner profile.",
-      error: error.message,
-    });
-  }
-});
-
-
-// UPDATE OWNER PROFILE
-
-
-// ==========================================
-// UPDATE OWNER PROFILE
-// ==========================================
-
-app.put("/owner/:ownerId/profile", async (req, res) => {
-  try {
-    console.log("========== UPDATE OWNER PROFILE ==========");
-
-    const { ownerId } = req.params;
-
-    // Validate owner ID
-    if (!isValidOwnerId(ownerId)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid owner ID.",
-      });
-    }
-
-    // Verify owner account
-    const owner = await validateOwner(ownerId);
-
-    if (!owner) {
-      return res.status(404).json({
-        success: false,
-        message: "Owner account not found.",
-      });
-    }
-
-    // Get request body
-    const {
-      name,
-      email,
-      phone,
-      avatarUrl,
-      businessName,
-      businessDescription,
-      businessPhone,
-      businessLocation,
-      deliveryAddress,
-    } = req.body || {};
-
-    // ==========================================
-    // PERSONAL INFORMATION VALIDATION
-    // ==========================================
-
-    const cleanedName = cleanString(name, 100);
-    const cleanedEmail = cleanString(email, 150).toLowerCase();
-    const cleanedPhone = cleanString(phone, 30);
-    const cleanedAvatar = cleanString(avatarUrl, 1000);
-
-    if (cleanedName.length < 3) {
-      return res.status(400).json({
-        success: false,
-        message: "Name must contain at least 3 characters.",
-      });
-    }
-
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
-      return res.status(400).json({
-        success: false,
-        message: "Please provide a valid contact email.",
-      });
-    }
-
-    if (!cleanedPhone) {
-      return res.status(400).json({
-        success: false,
-        message: "Phone number is required.",
-      });
-    }
-
-    if (!isValidHttpUrl(cleanedAvatar)) {
-      return res.status(400).json({
-        success: false,
-        message: "Avatar must be a valid HTTP or HTTPS URL.",
-      });
-    }
-
-    // ==========================================
-    // DELIVERY ADDRESS
-    // ==========================================
-
-    const address = {
-      street: cleanString(deliveryAddress?.street, 250),
-      city: cleanString(deliveryAddress?.city, 100),
-      district: cleanString(deliveryAddress?.district, 100),
-      postalCode: cleanString(deliveryAddress?.postalCode, 30),
-      instructions: cleanString(
-        deliveryAddress?.instructions,
-        500
-      ),
-    };
-
-    // ==========================================
-    // PROFILE DATA
-    // ==========================================
-
-    const profileData = {
-      ownerId,
-      name: cleanedName,
-      email: cleanedEmail,
-      phone: cleanedPhone,
-      avatarUrl: cleanedAvatar,
-
-      businessName: cleanString(businessName, 150),
-      businessDescription: cleanString(
-        businessDescription,
-        1000
-      ),
-      businessPhone: cleanString(businessPhone, 30),
-      businessLocation: cleanString(businessLocation, 250),
-
-      deliveryAddress: address,
-
-      updatedAt: new Date(),
-    };
-
-    // ==========================================
-    // CHECK EXISTING PROFILE
-    // ==========================================
-
-    const existingProfile = await profileCollection.findOne({
-      ownerId,
-    });
-
-    if (!existingProfile) {
-      profileData.createdAt = new Date();
-    }
-
-    // ==========================================
-    // SAVE PROFILE
-    // ==========================================
-
-    await profileCollection.updateOne(
-      { ownerId },
-      {
-        $set: profileData,
-      },
-      {
-        upsert: true,
+      if (!owner) {
+        return res.status(404).send({
+          success: false,
+          message: "Owner account not found.",
+        });
       }
-    );
 
-    // ==========================================
-    // GET UPDATED PROFILE
-    // ==========================================
+      // Find the owner's profile.
+      const profile = await profileCollection.findOne({ ownerId });
 
-    const savedProfile = await profileCollection.findOne({
-      ownerId,
-    });
+      return res.status(200).send({
+        success: true,
+        data: profile || {
+          ownerId,
+          name: owner.name || "",
+          email: owner.email || "",
+          phone: "",
+          avatarUrl: owner.image || "",
+          businessName: "",
+          businessDescription: "",
+          businessPhone: "",
+          businessLocation: "",
+          deliveryAddress: {
+            street: "",
+            city: "",
+            district: "",
+            postalCode: "",
+            instructions: "",
+          },
+        },
+      });
+    } catch (error) {
+      console.error("GET OWNER PROFILE ERROR:", error);
 
-    console.log("Owner profile updated successfully:", ownerId);
-
-    return res.status(200).json({
-      success: true,
-      message: "Profile updated successfully.",
-      data: savedProfile,
-    });
-  } catch (error) {
-    console.error(
-      "========== UPDATE OWNER PROFILE ERROR =========="
-    );
-
-    console.error("Error name:", error.name);
-    console.error("Error message:", error.message);
-    console.error("Full error:", error.stack);
-
-    return res.status(500).json({
-      success: false,
-      message: "Unable to update owner profile.",
-      error:
-        process.env.NODE_ENV === "development"
-          ? error.message
-          : undefined,
-    });
+      return res.status(500).json({
+        success: false,
+        message: "Unable to load owner profile.",
+      });
+    }
   }
-});
+);
+
+// app.get("/owner/:ownerId/profile", async (req, res) => {
+//   try {
+//     const { ownerId } = req.params;
+
+//     if (!isValidOwnerId(ownerId)) {
+//       return res.status(400).send({
+//         success: false,
+//         message: "Invalid owner ID.",
+//       });
+//     }
+
+//     const owner = await validateOwner(ownerId);
+
+//     if (!owner) {
+//       return res.status(404).send({
+//         success: false,
+//         message: "Owner account not found.",
+//       });
+//     }
+
+//     const profile = await profileCollection.findOne({ ownerId });
+
+//     return res.status(200).send({
+//       success: true,
+//       data: profile || {
+//         ownerId,
+//         name: owner.name || "",
+//         email: owner.email || "",
+//         phone: "",
+//         avatarUrl: owner.image || "",
+//         businessName: "",
+//         businessDescription: "",
+//         businessPhone: "",
+//         businessLocation: "",
+//         deliveryAddress: {
+//           street: "",
+//           city: "",
+//           district: "",
+//           postalCode: "",
+//           instructions: "",
+//         },
+//       },
+//     });
+//   } catch (error) {
+//     console.error("========== PROFILE ERROR ==========");
+//     console.error("Error name:", error.name);
+//     console.error("Error message:", error.message);
+//     console.error("Full error:", error.stack);
+
+//     return res.status(500).json({
+//       success: false,
+//       message: "Unable to load owner profile.",
+//       error: error.message,
+//     });
+//   }
+// });
+
+
+// UPDATE OWNER PROFILE
+
+
+// ==========================================
+// UPDATE OWNER PROFILE
+// ==========================================
+
+
+
+app.put(
+  "/owner/profile",
+  checkAuthenticateUser,
+  verifyRole(["owner"]),
+  async (req, res) => {
+    try {
+      console.log("========== UPDATE OWNER PROFILE ==========");
+
+      const ownerId = req.user.id;
+
+      // Verify authenticated owner account
+      const owner = await userCollection.findOne({
+        _id: ownerId,
+        role: "owner",
+      });
+
+      if (!owner) {
+        return res.status(404).json({
+          success: false,
+          message: "Owner account not found.",
+        });
+      }
+
+      const {
+        name,
+        email,
+        phone,
+        avatarUrl,
+        businessName,
+        businessDescription,
+        businessPhone,
+        businessLocation,
+        deliveryAddress,
+      } = req.body || {};
+
+      // Personal information validation
+      const cleanedName = cleanString(name, 100);
+      const cleanedEmail = cleanString(email, 150).toLowerCase();
+      const cleanedPhone = cleanString(phone, 30);
+      const cleanedAvatar = cleanString(avatarUrl, 1000);
+
+      if (cleanedName.length < 3) {
+        return res.status(400).json({
+          success: false,
+          message: "Name must contain at least 3 characters.",
+        });
+      }
+
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
+        return res.status(400).json({
+          success: false,
+          message: "Please provide a valid contact email.",
+        });
+      }
+
+      if (!cleanedPhone) {
+        return res.status(400).json({
+          success: false,
+          message: "Phone number is required.",
+        });
+      }
+
+      if (!isValidHttpUrl(cleanedAvatar)) {
+        return res.status(400).json({
+          success: false,
+          message: "Avatar must be a valid HTTP or HTTPS URL.",
+        });
+      }
+
+      // Delivery address
+      const address = {
+        street: cleanString(deliveryAddress?.street, 250),
+        city: cleanString(deliveryAddress?.city, 100),
+        district: cleanString(deliveryAddress?.district, 100),
+        postalCode: cleanString(deliveryAddress?.postalCode, 30),
+        instructions: cleanString(
+          deliveryAddress?.instructions,
+          500
+        ),
+      };
+
+      // Profile data
+      const profileData = {
+        ownerId,
+        name: cleanedName,
+        email: cleanedEmail,
+        phone: cleanedPhone,
+        avatarUrl: cleanedAvatar,
+        businessName: cleanString(businessName, 150),
+        businessDescription: cleanString(
+          businessDescription,
+          1000
+        ),
+        businessPhone: cleanString(businessPhone, 30),
+        businessLocation: cleanString(businessLocation, 250),
+        deliveryAddress: address,
+        updatedAt: new Date(),
+      };
+
+      // Check existing profile
+      const existingProfile = await profileCollection.findOne({
+        ownerId,
+      });
+
+      if (!existingProfile) {
+        profileData.createdAt = new Date();
+      }
+
+      // Save profile
+      await profileCollection.updateOne(
+        { ownerId },
+        { $set: profileData },
+        { upsert: true }
+      );
+
+      // Get updated profile
+      const savedProfile = await profileCollection.findOne({
+        ownerId,
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: "Profile updated successfully.",
+        data: savedProfile,
+      });
+    } catch (error) {
+      console.error("UPDATE OWNER PROFILE ERROR:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Unable to update owner profile.",
+        error:
+          process.env.NODE_ENV === "development"
+            ? error.message
+            : undefined,
+      });
+    }
+  }
+);
+
+// app.put("/owner/:ownerId/profile", async (req, res) => {
+//   try {
+//     console.log("========== UPDATE OWNER PROFILE ==========");
+
+//     const { ownerId } = req.params;
+
+//     // Validate owner ID
+//     if (!isValidOwnerId(ownerId)) {
+//       return res.status(400).json({
+//         success: false,
+//         message: "Invalid owner ID.",
+//       });
+//     }
+
+//     // Verify owner account
+//     const owner = await validateOwner(ownerId);
+
+//     if (!owner) {
+//       return res.status(404).json({
+//         success: false,
+//         message: "Owner account not found.",
+//       });
+//     }
+
+//     // Get request body
+//     const {
+//       name,
+//       email,
+//       phone,
+//       avatarUrl,
+//       businessName,
+//       businessDescription,
+//       businessPhone,
+//       businessLocation,
+//       deliveryAddress,
+//     } = req.body || {};
+
+//     // ==========================================
+//     // PERSONAL INFORMATION VALIDATION
+//     // ==========================================
+
+//     const cleanedName = cleanString(name, 100);
+//     const cleanedEmail = cleanString(email, 150).toLowerCase();
+//     const cleanedPhone = cleanString(phone, 30);
+//     const cleanedAvatar = cleanString(avatarUrl, 1000);
+
+//     if (cleanedName.length < 3) {
+//       return res.status(400).json({
+//         success: false,
+//         message: "Name must contain at least 3 characters.",
+//       });
+//     }
+
+//     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
+//       return res.status(400).json({
+//         success: false,
+//         message: "Please provide a valid contact email.",
+//       });
+//     }
+
+//     if (!cleanedPhone) {
+//       return res.status(400).json({
+//         success: false,
+//         message: "Phone number is required.",
+//       });
+//     }
+
+//     if (!isValidHttpUrl(cleanedAvatar)) {
+//       return res.status(400).json({
+//         success: false,
+//         message: "Avatar must be a valid HTTP or HTTPS URL.",
+//       });
+//     }
+
+//     // ==========================================
+//     // DELIVERY ADDRESS
+//     // ==========================================
+
+//     const address = {
+//       street: cleanString(deliveryAddress?.street, 250),
+//       city: cleanString(deliveryAddress?.city, 100),
+//       district: cleanString(deliveryAddress?.district, 100),
+//       postalCode: cleanString(deliveryAddress?.postalCode, 30),
+//       instructions: cleanString(
+//         deliveryAddress?.instructions,
+//         500
+//       ),
+//     };
+
+//     // ==========================================
+//     // PROFILE DATA
+//     // ==========================================
+
+//     const profileData = {
+//       ownerId,
+//       name: cleanedName,
+//       email: cleanedEmail,
+//       phone: cleanedPhone,
+//       avatarUrl: cleanedAvatar,
+
+//       businessName: cleanString(businessName, 150),
+//       businessDescription: cleanString(
+//         businessDescription,
+//         1000
+//       ),
+//       businessPhone: cleanString(businessPhone, 30),
+//       businessLocation: cleanString(businessLocation, 250),
+
+//       deliveryAddress: address,
+
+//       updatedAt: new Date(),
+//     };
+
+//     // ==========================================
+//     // CHECK EXISTING PROFILE
+//     // ==========================================
+
+//     const existingProfile = await profileCollection.findOne({
+//       ownerId,
+//     });
+
+//     if (!existingProfile) {
+//       profileData.createdAt = new Date();
+//     }
+
+//     // ==========================================
+//     // SAVE PROFILE
+//     // ==========================================
+
+//     await profileCollection.updateOne(
+//       { ownerId },
+//       {
+//         $set: profileData,
+//       },
+//       {
+//         upsert: true,
+//       }
+//     );
+
+//     // ==========================================
+//     // GET UPDATED PROFILE
+//     // ==========================================
+
+//     const savedProfile = await profileCollection.findOne({
+//       ownerId,
+//     });
+
+//     console.log("Owner profile updated successfully:", ownerId);
+
+//     return res.status(200).json({
+//       success: true,
+//       message: "Profile updated successfully.",
+//       data: savedProfile,
+//     });
+//   } catch (error) {
+//     console.error(
+//       "========== UPDATE OWNER PROFILE ERROR =========="
+//     );
+
+//     console.error("Error name:", error.name);
+//     console.error("Error message:", error.message);
+//     console.error("Full error:", error.stack);
+
+//     return res.status(500).json({
+//       success: false,
+//       message: "Unable to update owner profile.",
+//       error:
+//         process.env.NODE_ENV === "development"
+//           ? error.message
+//           : undefined,
+//     });
+//   }
+// });
 
 
 // app.post("/owner/:ownerId/equipment", async (req, res) => {
@@ -1638,36 +2271,90 @@ app.get("/user", async (req, res) => {
 });
 
 // Update user role
-app.patch("/user/:id/role", async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { role } = req.body;
 
-    // Validate MongoDB ID
-    if (!ObjectId.isValid(id)) {
-      return res.status(400).send({ message: "Invalid user ID" });
+app.patch(
+  "/user/:id/role",
+  checkAuthenticateUser,
+  verifyRole(["admin"]),
+  async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { role } = req.body;
+
+      // Validate MongoDB ID
+      if (!ObjectId.isValid(id)) {
+        return res.status(400).send({
+          success: false,
+          message: "Invalid user ID",
+        });
+      }
+
+      // Validate role
+      if (!["customer", "owner", "admin"].includes(role)) {
+        return res.status(400).send({
+          success: false,
+          message: "Invalid role",
+        });
+      }
+
+      const result = await userCollection.updateOne(
+        { _id: new ObjectId(id) },
+        { $set: { role } }
+      );
+
+      if (result.matchedCount === 0) {
+        return res.status(404).send({
+          success: false,
+          message: "User not found",
+        });
+      }
+
+      return res.status(200).send({
+        success: true,
+        message: "User role updated successfully",
+      });
+    } catch (error) {
+      console.error("UPDATE USER ROLE ERROR:", error);
+
+      return res.status(500).send({
+        success: false,
+        message: "Failed to update user role",
+      });
     }
-
-    // Validate role
-    if (!["customer", "owner", "admin"].includes(role)) {
-      return res.status(400).send({ message: "Invalid role" });
-    }
-
-    const result = await userCollection.updateOne(
-      { _id: new ObjectId(id) },
-      { $set: { role } }
-    );
-
-    if (result.matchedCount === 0) {
-      return res.status(404).send({ message: "User not found" });
-    }
-
-    res.send({ message: "User role updated successfully" });
-  } catch (error) {
-    console.error(error);
-    res.status(500).send({ message: "Failed to update user role" });
   }
-});
+);
+
+
+// app.patch("/user/:id/role", async (req, res) => {
+//   try {
+//     const { id } = req.params;
+//     const { role } = req.body;
+
+//     // Validate MongoDB ID
+//     if (!ObjectId.isValid(id)) {
+//       return res.status(400).send({ message: "Invalid user ID" });
+//     }
+
+//     // Validate role
+//     if (!["customer", "owner", "admin"].includes(role)) {
+//       return res.status(400).send({ message: "Invalid role" });
+//     }
+
+//     const result = await userCollection.updateOne(
+//       { _id: new ObjectId(id) },
+//       { $set: { role } }
+//     );
+
+//     if (result.matchedCount === 0) {
+//       return res.status(404).send({ message: "User not found" });
+//     }
+
+//     res.send({ message: "User role updated successfully" });
+//   } catch (error) {
+//     console.error(error);
+//     res.status(500).send({ message: "Failed to update user role" });
+//   }
+// });
 
 // Start server
 async function startServer() {
