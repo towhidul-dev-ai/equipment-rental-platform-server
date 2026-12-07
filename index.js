@@ -928,7 +928,7 @@ app.get(
 
 
 
-app.post("/owner/:ownerId/equipment", checkAuthenticateUser, verifyRole(["owner"]), async (req, res) => {
+app.post("/owner/equipment", checkAuthenticateUser, verifyRole(["owner"]), async (req, res) => {
   try {
     // const { ownerId } = req.params;
     const ownerId = req.user.id;
@@ -1711,6 +1711,7 @@ app.get(
 
 // GET OWNER PROFILE
 
+
 app.get(
   "/owner/profile",
   checkAuthenticateUser,
@@ -1719,42 +1720,61 @@ app.get(
     try {
       const ownerId = req.user.id;
 
+      const ownerIds = [ownerId];
+
+      if (ObjectId.isValid(ownerId)) {
+        ownerIds.push(new ObjectId(ownerId));
+      }
+
       // Find the authenticated owner.
       const owner = await userCollection.findOne({
-        _id: ownerId,
+        _id: { $in: ownerIds },
         role: "owner",
       });
 
       if (!owner) {
-        return res.status(404).send({
+        return res.status(404).json({
           success: false,
           message: "Owner account not found.",
         });
       }
 
       // Find the owner's profile.
-      const profile = await profileCollection.findOne({ ownerId });
+      const profile = await profileCollection.findOne({
+        ownerId: { $in: ownerIds },
+      });
 
-      return res.status(200).send({
-        success: true,
-        data: profile || {
-          ownerId,
-          name: owner.name || "",
-          email: owner.email || "",
-          phone: "",
-          avatarUrl: owner.image || "",
-          businessName: "",
-          businessDescription: "",
-          businessPhone: "",
-          businessLocation: "",
-          deliveryAddress: {
-            street: "",
-            city: "",
-            district: "",
-            postalCode: "",
-            instructions: "",
-          },
+      const defaultProfile = {
+        ownerId,
+        name: owner.name || "",
+        email: owner.email || "",
+        phone: "",
+        avatarUrl: owner.image || "",
+        businessName: "",
+        businessDescription: "",
+        businessPhone: "",
+        businessLocation: "",
+        deliveryAddress: {
+          street: "",
+          city: "",
+          district: "",
+          postalCode: "",
+          instructions: "",
         },
+      };
+
+      return res.status(200).json({
+        success: true,
+        data: profile
+          ? {
+              ...defaultProfile,
+              ...profile,
+              deliveryAddress: {
+                ...defaultProfile.deliveryAddress,
+                ...(profile.deliveryAddress || {}),
+              },
+            }
+          : defaultProfile,
       });
     } catch (error) {
       console.error("GET OWNER PROFILE ERROR:", error);
@@ -1766,6 +1786,7 @@ app.get(
     }
   }
 );
+
 
 // app.get("/owner/:ownerId/profile", async (req, res) => {
 //   try {
