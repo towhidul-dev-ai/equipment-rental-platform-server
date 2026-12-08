@@ -85,8 +85,7 @@ import {
   checkAuthenticateUser,
   verifyRole,
 } from "./middlewares/authMiddleware.js";
-import { jwtVerify } from "jose";
-import { APIError } from "better-auth";
+
 
 // import { auth } from "./auth.ts";
 // import createAdminProfileRoutes from "./routes/adminProfileRoutes.js";
@@ -2418,3 +2417,5 @@ async function startServer() {
 }
 
 startServer();
+
+export default app;
